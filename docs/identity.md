@@ -22,7 +22,7 @@ Acceptance: prove authorized bootstrap and recovery in isolated development, den
 
 ## ID-04 — Owner-scoped authorization
 
-Identity provides verifiable identity and general privileges. DSH and WLT authorize their own resources against current role, scope, ownership, delegation and applicable business rules; inability to verify must deny protected operations. An application may hide actions but cannot authorize them. Resource-context changes clear prior private views and reject stale responses. Record attributed sensitive decisions without leaking credentials or unnecessary personal data.
+Identity provides verifiable identity and general privileges. DSH and WLT authorize their own resources against current role, scope, ownership, delegation and applicable business rules; inability to verify must deny protected operations. An application may hide actions but cannot authorize them. Rechecking authority for a protected effect and authorizing readback of its committed result are distinct; revocation must not disclose previously authorized private results or erase historical owner obligations. Define the owner-specific authority check and its concurrency boundary before implementation; never infer atomic cross-owner revocation from a signed token or cached grant alone. Resource-context changes clear prior private views and reject stale responses. Record attributed sensitive decisions without leaking credentials or unnecessary personal data.
 
 Acceptance: test cross-store and cross-person IDOR, wrong role, revoked grant during a request, expired session, unauthorized exports/files/notifications and independent role suspension. Check actual denial and durable owner readback, not navigation alone.
 
