@@ -311,4 +311,5 @@ func TestPostgresReserve(t *testing.T) {
 	exerciseLifecycle(t, ctx, admin, run, other)
 	exerciseCatalogue(t, ctx, admin, run, other)
 	exerciseCatalogueCommands(t, ctx, admin, run, other)
+	exercisePrices(t, ctx, admin, run, other)
 }
