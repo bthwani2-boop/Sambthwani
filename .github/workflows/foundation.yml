@@ -5,21 +5,53 @@ on:
     branches: [main]
   pull_request:
 
+# Cancel obsolete runs of the same PR, never trunk verification.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 jobs:
   documentation:
     runs-on: ubuntu-latest
+    outputs:
+      runtime: ${{ steps.scope.outputs.runtime }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - name: Determine runtime impact
+        id: scope
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # Compare the actual checked-out tree, not a truncated API file list.
+          # Exempt only edits to existing documentation; unknown scope is full.
+          runtime=full
+          if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] &&
+             git merge-base --is-ancestor "$BASE_SHA" HEAD &&
+             changes=$(git diff --summary --no-renames "$BASE_SHA" HEAD) &&
+             [[ -z "$changes" ]] &&
+             git diff --quiet --no-renames "$BASE_SHA" HEAD -- . \
+               ':(exclude,glob)docs/*.md' \
+               ':(exclude)README.md' \
+               ':(exclude)services/dsh/README.md' \
+               ':(exclude)services/wlt/README.md'; then
+            runtime=docs-only
+          fi
+          echo "runtime=$runtime" >> "$GITHUB_OUTPUT"
+          echo "Runtime scope: $runtime (base: $BASE_SHA; tree: $(git rev-parse HEAD))" >> "$GITHUB_STEP_SUMMARY"
       - uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25.1.0
         with:
           globs: "**/*.md"
 
   go-services:
+    needs: documentation
+    if: ${{ !cancelled() }}
     name: ${{ matrix.service }}
     strategy:
       fail-fast: false
@@ -30,29 +62,55 @@ jobs:
       run:
         working-directory: services/${{ matrix.service }}
     steps:
+      - name: Verify scope
+        working-directory: .
+        shell: bash
+        env:
+          DOC_RESULT: ${{ needs.documentation.result }}
+          RUNTIME_SCOPE: ${{ needs.documentation.outputs.runtime }}
+        run: |
+          test "$DOC_RESULT" = success
+          case "$RUNTIME_SCOPE" in
+            full) ;;
+            docs-only)
+              echo "::notice::Runtime tests not applicable: only existing documentation changed."
+              echo "Runtime tests NOT_APPLICABLE: unchanged runtime inputs; no test execution claimed." >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            *) exit 1 ;;
+          esac
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.documentation.outputs.runtime == 'full'
         with:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: needs.documentation.outputs.runtime == 'full'
         with:
           go-version-file: services/${{ matrix.service }}/go.mod
           cache: false
       - name: Check formatting
+        if: needs.documentation.outputs.runtime == 'full'
         run: test -z "$(gofmt -l .)"
-      - run: go mod download
-      - run: go mod verify
-      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
-      - run: go vet -tags integration,recovery ./...
+      - if: needs.documentation.outputs.runtime == 'full'
+        run: go mod download
+      - if: needs.documentation.outputs.runtime == 'full'
+        run: go mod verify
+      - if: needs.documentation.outputs.runtime == 'full'
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
+      - if: needs.documentation.outputs.runtime == 'full'
+        run: go vet -tags integration,recovery ./...
       - name: Go unit tests and coverage
+        if: needs.documentation.outputs.runtime == 'full'
         run: |
           mkdir -p coverage
           go test -count=1 -covermode=atomic -coverpkg=./... -coverprofile=coverage/unit.out ./...
       - name: PostgreSQL integration and independent restore
+        if: needs.documentation.outputs.runtime == 'full'
         working-directory: .
         shell: bash
         run: bash scripts/test-postgres.sh ${{ matrix.service }}
 
       - name: Upload Go coverage
+        if: needs.documentation.outputs.runtime == 'full'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-${{ matrix.service }}
@@ -62,9 +120,10 @@ jobs:
 
   sonar:
     name: SonarQube analysis
-    needs: go-services
+    needs: [documentation, go-services]
+    # Keep complete project coverage when runtime inputs change.
     # Fork and Dependabot PRs cannot receive the OIDC write permission.
-    if: github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
+    if: needs.documentation.outputs.runtime == 'full' && (github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
