@@ -42,3 +42,7 @@ jobs:
       - run: go mod verify
       - run: go vet -tags integration,recovery ./...
       - run: go test -count=1 ./...
+      - name: PostgreSQL integration and independent restore
+        working-directory: .
+        shell: bash
+        run: bash scripts/test-postgres.sh ${{ matrix.service }}
