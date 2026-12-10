@@ -7,4 +7,4 @@ Independent multi-service platform. Identity, WLT (finance), and DSH (commerce a
 - [Product requirements](docs/product.md)
 - [Engineering work](https://github.com/users/bthwani2-boop/projects/6)
 
-The target architecture and technology selections are not yet approved. No legacy source is imported. Build and runtime instructions will be added at the owning component when it exists.
+The complete target architecture and runtime technology selections are not yet accepted. Scoped implementation design decisions are recorded at their owning specifications. No legacy source is imported. Build and runtime instructions will be added at the owning component when it exists.
