@@ -75,21 +75,53 @@ func reserve(ctx context.Context, conn *pgx.Conn, req reservationRequest) (reser
 	if err != nil {
 		return reservationResult{}, err
 	}
-	tx, err := store.BeginOwner(ctx, conn, req.storeID, req.actorID)
+	ref := operationRef{req.storeID, req.operationID, req.actorID}
+	tx, prior, err := beginOperation(ctx, conn, ref, "reserve", false)
 	if err != nil {
 		return reservationResult{}, err
 	}
 	defer rollback(tx)
+
+	// Reservation retries compare equivalent units using the fixed original
+	// measure policy. Reject different line identities before resolving stock.
+	var original reservationIntent
+	if prior != nil {
+		if err = json.Unmarshal(prior.intent, &original); err != nil {
+			return reservationResult{}, err
+		}
+		if len(original.Demand.Lines) != len(req.lines) || len(original.Policies) != len(ids) {
+			return reservationResult{}, errIntentConflict
+		}
+		originalLines := make(map[string]string, len(original.Demand.Lines))
+		for _, line := range original.Demand.Lines {
+			originalLines[line.LineID] = line.StockID
+		}
+		for _, line := range req.lines {
+			if originalLines[line.LineID] != line.StockID {
+				return reservationResult{}, errIntentConflict
+			}
+		}
+		for j, id := range ids {
+			if original.Policies[j].StockID != id {
+				return reservationResult{}, errIntentConflict
+			}
+		}
+	}
 
 	policies := make(map[string]MeasurePolicy, len(ids))
 	snapshots := make(map[string]stockSnapshot, len(ids))
 	intent := reservationIntent{Policies: make([]policyReference, 0, len(ids))}
 	// Acquire physical stock locks in canonical ID order, then read item
 	// measures. No policy mutation path is admitted in this increment.
-	for _, id := range ids {
+	for j, id := range ids {
 		s, e := lockStock(ctx, tx, req.storeID, id)
 		if e != nil {
 			return reservationResult{}, e
+		}
+		if prior != nil && original.Policies[j].Version != s.policyVersion {
+			// Policy changes are not admitted yet. Never reinterpret history
+			// through a different policy version or create another effect.
+			return reservationResult{}, errors.New("original measure policy unavailable")
 		}
 		p := MeasurePolicy{CanonicalUnit: s.unit, Increment: s.increment, Limit: s.limit}
 		p.Units = map[string]Scale{p.CanonicalUnit: {Numerator: 1, Denominator: 1}}
@@ -116,11 +148,18 @@ func reserve(ctx context.Context, conn *pgx.Conn, req reservationRequest) (reser
 	}
 	intent.Demand, err = NormalizeDemand(req.lines, policies)
 	if err != nil {
+		if prior != nil {
+			return reservationResult{}, errIntentConflict
+		}
 		return reservationResult{}, err
 	}
 	payload, err := json.Marshal(intent)
 	if err != nil {
 		return reservationResult{}, err
+	}
+
+	if prior != nil {
+		return replay(ctx, tx, prior, payload)
 	}
 
 	// Validate aggregate availability under the same locks. Business rejection
@@ -133,9 +172,8 @@ func reserve(ctx context.Context, conn *pgx.Conn, req reservationRequest) (reser
 			break
 		}
 	}
-	result, fresh, err := recordOutcome(ctx, tx, req.storeID, req.operationID, req.actorID, "reserve", payload, result, nil, nil)
-	if err != nil || !fresh {
-		return result, err
+	if err = recordOutcome(ctx, tx, ref, "reserve", payload, result, nil, nil); err != nil {
+		return reservationResult{}, err
 	}
 	if result.Outcome == "committed" {
 		for _, total := range intent.Demand.Totals {

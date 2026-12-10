@@ -38,11 +38,19 @@ func adjustStock(ctx context.Context, conn *pgx.Conn, r adjustmentRequest) (rese
 		(r.kind == "correct" && i.ExpectedRevision <= 0) {
 		return reservationResult{}, ErrDemand
 	}
-	tx, err := store.BeginOwner(ctx, conn, r.storeID, r.actorID)
+	ref := operationRef{r.storeID, r.operationID, r.actorID}
+	tx, prior, err := beginOperation(ctx, conn, ref, r.kind, false)
 	if err != nil {
 		return reservationResult{}, err
 	}
 	defer rollback(tx)
+	if prior != nil {
+		payload, e := json.Marshal(i)
+		if e != nil {
+			return reservationResult{}, e
+		}
+		return replay(ctx, tx, prior, payload)
+	}
 	s, err := lockStock(ctx, tx, r.storeID, i.StockID)
 	if err != nil {
 		return reservationResult{}, err
@@ -72,9 +80,8 @@ func adjustStock(ctx context.Context, conn *pgx.Conn, r adjustmentRequest) (rese
 			result = reject("no_change")
 		}
 	}
-	result, fresh, err := recordOutcome(ctx, tx, r.storeID, r.operationID, r.actorID, r.kind, payload, result, nil, nil)
-	if err != nil || !fresh {
-		return result, err
+	if err = recordOutcome(ctx, tx, ref, r.kind, payload, result, nil, nil); err != nil {
+		return reservationResult{}, err
 	}
 	if result.Outcome == "committed" {
 		if err = applyEffect(ctx, tx, r.storeID, r.operationID, r.kind, i.StockID, s, delta, 0); err != nil {
@@ -105,11 +112,19 @@ func transitionHold(ctx context.Context, conn *pgx.Conn, r holdRequest) (reserva
 		(r.kind != "move" && i.Destination != "") {
 		return reservationResult{}, ErrDemand
 	}
-	tx, err := store.BeginOwner(ctx, conn, r.storeID, r.actorID)
+	ref := operationRef{r.storeID, r.operationID, r.actorID}
+	tx, prior, err := beginOperation(ctx, conn, ref, r.kind, false)
 	if err != nil {
 		return reservationResult{}, err
 	}
 	defer rollback(tx)
+	if prior != nil {
+		payload, e := json.Marshal(i)
+		if e != nil {
+			return reservationResult{}, e
+		}
+		return replay(ctx, tx, prior, payload)
+	}
 	var source string
 	var remaining int64
 	err = tx.QueryRow(ctx, `SELECT stock_id::text,remaining_units FROM dsh.reservation WHERE store_id=$1 AND operation_id=$2 AND line_id=$3 FOR UPDATE`, r.storeID, i.OperationID, i.LineID).Scan(&source, &remaining)
@@ -160,9 +175,8 @@ func transitionHold(ctx context.Context, conn *pgx.Conn, r holdRequest) (reserva
 			result = reject("insufficient_stock")
 		}
 	}
-	result, fresh, err := recordOutcome(ctx, tx, r.storeID, r.operationID, r.actorID, r.kind, payload, result, i.OperationID, i.LineID)
-	if err != nil || !fresh {
-		return result, err
+	if err = recordOutcome(ctx, tx, ref, r.kind, payload, result, i.OperationID, i.LineID); err != nil {
+		return reservationResult{}, err
 	}
 	if result.Outcome == "committed" {
 		if r.kind == "move" {

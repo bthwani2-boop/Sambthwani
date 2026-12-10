@@ -67,18 +67,20 @@ func admitIdentity(ctx context.Context, conn *pgx.Conn, r operationRef, kind str
 	if err != nil {
 		return reservationResult{}, err
 	}
-	tx, err := store.BeginExclusiveOwner(ctx, conn, r.storeID, r.actorID)
+	tx, prior, err := beginOperation(ctx, conn, r, kind, true)
 	if err != nil {
 		return reservationResult{}, err
 	}
 	defer rollback(tx)
+	if prior != nil {
+		return replay(ctx, tx, prior, payload)
+	}
 	result, err := decide(tx)
 	if err != nil {
 		return reservationResult{}, err
 	}
-	result, fresh, err := recordOutcome(ctx, tx, r.storeID, r.operationID, r.actorID, kind, payload, result, nil, nil)
-	if err != nil || !fresh {
-		return result, err
+	if err = recordOutcome(ctx, tx, r, kind, payload, result, nil, nil); err != nil {
+		return reservationResult{}, err
 	}
 	if result.Outcome == "committed" {
 		if err = write(tx); err != nil {

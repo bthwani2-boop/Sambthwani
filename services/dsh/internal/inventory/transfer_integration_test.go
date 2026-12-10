@@ -74,10 +74,35 @@ func exerciseTransfer(t *testing.T, ctx context.Context, admin, run, other *pgx.
 	arrival := transferArrival{DispatchID: fixtureID(725), Units: 250, Evidence: "synthetic arrival"}
 	r, e = arriveTransfer(ctx, run, req(726), "transfer_receive", arrival)
 	want(r, e, "rejected", "reference_unavailable")
+	// A syntactically valid arrival can be definitively rejected before its
+	// dispatch exists. A later measure lookup must not change that result.
+	invalidArrival := arrival
+	invalidArrival.Units = 251
+	r, e = arriveTransfer(ctx, run, req(739), "transfer_receive", invalidArrival)
+	want(r, e, "rejected", "reference_unavailable")
 	committed(dispatchTransfer(ctx, run, req(725), dispatch))
+	r, e = arriveTransfer(ctx, other, req(739), "transfer_receive", invalidArrival)
+	want(r, e, "rejected", "reference_unavailable")
+	// The same quantity under a fresh identity must still fail validation.
+	_, e = arriveTransfer(ctx, other, req(740), "transfer_receive", invalidArrival)
+	if !errors.Is(e, ErrPrecision) {
+		t.Fatalf("fresh arrival precision: %v", e)
+	}
+	invalidArrival.DispatchID = fixtureID(741)
+	_, e = arriveTransfer(ctx, other, req(739), "transfer_receive", invalidArrival)
+	if !errors.Is(e, errIntentConflict) {
+		t.Fatalf("changed unavailable dispatch: %v", e)
+	}
+	// A dispatch identity cannot be reused for a different kind, even when
+	// its new referenced resource is absent.
+	_, e = arriveTransfer(ctx, other, req(725), "transfer_return", invalidArrival)
+	if !errors.Is(e, errIntentConflict) {
+		t.Fatalf("dispatch/arrival identity conflict: %v", e)
+	}
 	committed(dispatchTransfer(ctx, other, req(725), dispatch))
 	bad = dispatch
 	bad.Units = 500
+	bad.Destination = fixtureID(741)
 	_, e = dispatchTransfer(ctx, run, req(725), bad)
 	if !errors.Is(e, errIntentConflict) {
 		t.Fatal(e)

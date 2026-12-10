@@ -62,31 +62,76 @@ func readOutcome(ctx context.Context, conn *pgx.Conn, r operationRef) (operation
 	return o, nil
 }
 
-// recordOutcome uses the same unique identity and actor/intent binding for
-// every operation kind. Only a newly inserted committed result may mutate stock.
-func recordOutcome(ctx context.Context, tx pgx.Tx, store, op, actor, kind string, payload []byte, result reservationResult, hold, line any) (reservationResult, bool, error) {
+// recordedOperation retains the original normalized intent. No live business
+// decision is required for a replay.
+type recordedOperation struct {
+	intent []byte
+	result reservationResult
+}
+
+// beginOperation locks current authority, then the Store-local operation
+// identity, before any resource-dependent validation. Advisory hash collisions
+// only serialize unrelated identities; the actual identity remains the unique
+// database key. All inventory writers use this order. Readback does not wait
+// for the identity lock: uncommitted outcomes remain unavailable.
+func beginOperation(ctx context.Context, conn *pgx.Conn, r operationRef, kind string, exclusive bool) (pgx.Tx, *recordedOperation, error) {
+	if !store.ValidID(r.operationID) {
+		return nil, nil, ErrDemand
+	}
+	begin := store.BeginOwner
+	if exclusive {
+		begin = store.BeginExclusiveOwner
+	}
+	tx, err := begin(ctx, conn, r.storeID, r.actorID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('dsh.inventory:' || $1::text || ':' || $2::text,0))", r.storeID, r.operationID); err != nil {
+		rollback(tx)
+		return nil, nil, err
+	}
+	var prior recordedOperation
+	var same bool
+	err = tx.QueryRow(ctx, `SELECT actor_person_id=$3 AND kind=$4,
+		CASE WHEN kind IN ('receive','correct','release','consume','move') THEN intent->'Intent' ELSE intent END,
+		outcome,coalesce(reason,'') FROM dsh.inventory_operation WHERE store_id=$1 AND id=$2`,
+		r.storeID, r.operationID, r.actorID, kind).Scan(&same, &prior.intent, &prior.result.Outcome, &prior.result.Reason)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return tx, nil, nil
+	}
+	if err == nil && !same {
+		err = errIntentConflict
+	}
+	if err != nil {
+		rollback(tx)
+		return nil, nil, err
+	}
+	return tx, &prior, nil
+}
+
+// replay compares the original caller intent, not derived current state.
+// Native JSONB equality preserves the existing persisted intent semantics.
+func replay(ctx context.Context, tx pgx.Tx, prior *recordedOperation, payload []byte) (reservationResult, error) {
+	var same bool
+	if err := tx.QueryRow(ctx, "SELECT $1::jsonb = $2::jsonb", string(prior.intent), string(payload)).Scan(&same); err != nil {
+		return reservationResult{}, err
+	}
+	if !same {
+		return reservationResult{}, errIntentConflict
+	}
+	return prior.result, nil
+}
+
+// recordOutcome is called only for a new identity under beginOperation.
+// Unexpected duplicate writes fail atomically through the native unique key.
+func recordOutcome(ctx context.Context, tx pgx.Tx, r operationRef, kind string, payload []byte, result reservationResult, hold, line any) error {
 	var reason any
 	if result.Reason != "" {
 		reason = result.Reason
 	}
-	tag, err := tx.Exec(ctx, `INSERT INTO dsh.inventory_operation(store_id,id,actor_person_id,kind,intent,outcome,reason,reservation_operation_id,reservation_line_id)
-		VALUES($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9) ON CONFLICT (store_id,id) DO NOTHING`, store, op, actor, kind, string(payload), result.Outcome, reason, hold, line)
-	if err != nil {
-		return reservationResult{}, false, err
-	}
-	if tag.RowsAffected() == 1 {
-		return result, true, nil
-	}
-	var same bool
-	err = tx.QueryRow(ctx, `SELECT actor_person_id=$3 AND kind=$4 AND intent=$5::jsonb,outcome,coalesce(reason,'')
-		FROM dsh.inventory_operation WHERE store_id=$1 AND id=$2`, store, op, actor, kind, string(payload)).Scan(&same, &result.Outcome, &result.Reason)
-	if err != nil {
-		return reservationResult{}, false, err
-	}
-	if !same {
-		return reservationResult{}, false, errIntentConflict
-	}
-	return result, false, nil
+	_, err := tx.Exec(ctx, `INSERT INTO dsh.inventory_operation(store_id,id,actor_person_id,kind,intent,outcome,reason,reservation_operation_id,reservation_line_id)
+		VALUES($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9)`, r.storeID, r.operationID, r.actorID, kind, string(payload), result.Outcome, reason, hold, line)
+	return err
 }
 
 // lockStock is the shared authoritative physical-record read. Callers lock

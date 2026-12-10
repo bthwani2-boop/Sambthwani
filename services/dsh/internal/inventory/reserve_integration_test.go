@@ -161,12 +161,20 @@ func TestPostgresReserve(t *testing.T) {
 	exec(admin, "UPDATE dsh.stock SET on_hand=2000 WHERE store_id=$1 AND id=$2", store, a)
 	wantResult(other, req(110, line("second", a, "700", "mg"), line("first", a, "0.700", "g")), "rejected", "insufficient_stock")
 	wantErr(req(110, line("first", a, "1", "mg")), errIntentConflict)
+	wantErr(req(110, line("first", a, "700", "mg"), line("second", foreign, "700", "mg")), errIntentConflict)
+	wantErr(req(110, line("first", a, "700", "mg"), line("second", a, "700", "unknown")), errIntentConflict)
 	checkStock(a, 0)
 	exec(admin, "UPDATE dsh.stock SET on_hand=1000 WHERE store_id=$1 AND id=$2", store, a)
 	t.Log("authorized durable rejections, no partial stock effects, replay and conflict passed")
 	accepted := req(120, line("first", a, "400", "mg"), line("second", a, "0.3", "g"), line("third", b, "200", "mg"))
 	wantResult(run, accepted, "committed", "")
 	wantResult(other, accepted, "committed", "")
+	wantErr(req(120, line("first", a, "400", "mg"), line("second", a, "0.3", "g"), line("third", fixtureID(999), "200", "mg")), errIntentConflict)
+	// No business-state validation or mutation for a conflicting kind.
+	_, e := adjustStock(ctx, other, adjustmentRequest{storeID: store, operationID: accepted.operationID, actorID: actor, kind: "receive", intent: adjustmentIntent{StockID: fixtureID(999), Units: 1, Evidence: "conflicting identity"}})
+	if !errors.Is(e, errIntentConflict) {
+		t.Fatalf("reserve/receive identity conflict: %v", e)
+	}
 	checkStock(a, 700)
 	checkStock(b, 200)
 	checkCount("SELECT count(*) FROM dsh.inventory_operation WHERE outcome='committed'", 1)

@@ -24,6 +24,7 @@ func checkRecordedOutcomes(t *testing.T, ctx context.Context, c *pgx.Conn) {
 		{725, "transfer_dispatch", "committed", ""},
 		{721, "transfer_dispatch", "rejected", "insufficient_stock"},
 		{726, "transfer_receive", "rejected", "reference_unavailable"},
+		{739, "transfer_receive", "rejected", "reference_unavailable"},
 		{728, "transfer_receive", "committed", ""},
 		{735, "transfer_return", "committed", ""},
 		{736, "transfer_return", "rejected", "transit_quantity"},
@@ -128,15 +129,15 @@ func exerciseOutcomeReadback(t *testing.T, ctx context.Context, admin, run, othe
 	checkRecordedOutcomes(t, ctx, reader)
 	// A pending result under a real native transaction is not visible or
 	// definitive. Use the existing outcome writer and a synthetic rejection.
-	tx, e := store.BeginOwner(ctx, run, s, a)
+	pending := fixtureID(814)
+	ref := operationRef{s, pending, a}
+	tx, prior, e := beginOperation(ctx, run, ref, "reserve", false)
 	must(e)
 	defer rollback(tx)
-	pending := fixtureID(814)
-	result, fresh, e := recordOutcome(ctx, tx, s, pending, a, "reserve", []byte("{}"), reject("insufficient_stock"), nil, nil)
-	must(e)
-	if !fresh || result != reject("insufficient_stock") {
-		t.Fatal("pending fixture")
+	if prior != nil {
+		t.Fatal("pending fixture already recorded")
 	}
+	must(recordOutcome(ctx, tx, ref, "reserve", []byte("{}"), reject("insufficient_stock"), nil, nil))
 	out, e := readOutcome(ctx, other, operationRef{s, pending, a})
 	if !errors.Is(e, errOutcomeUnavailable) || out != (operationOutcome{}) {
 		t.Fatalf("uncommitted outcome %#v %v", out, e)

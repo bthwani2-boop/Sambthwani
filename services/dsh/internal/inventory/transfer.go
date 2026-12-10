@@ -30,7 +30,8 @@ func dispatchTransfer(ctx context.Context, conn *pgx.Conn, r operationRef, i tra
 		i.Units <= 0 || i.ExpectedRevision <= 0 || !boundedReference(i.Evidence) {
 		return reservationResult{}, ErrDemand
 	}
-	tx, err := store.BeginExclusiveOwner(ctx, conn, r.storeID, r.actorID)
+	const kind = "transfer_dispatch"
+	tx, prior, err := beginOperation(ctx, conn, r, kind, true)
 	if err != nil {
 		return reservationResult{}, err
 	}
@@ -38,6 +39,9 @@ func dispatchTransfer(ctx context.Context, conn *pgx.Conn, r operationRef, i tra
 	payload, err := json.Marshal(i)
 	if err != nil {
 		return reservationResult{}, err
+	}
+	if prior != nil {
+		return replay(ctx, tx, prior, payload)
 	}
 	ids := []string{i.Source, i.Destination}
 	slices.Sort(ids)
@@ -63,10 +67,8 @@ func dispatchTransfer(ctx context.Context, conn *pgx.Conn, r operationRef, i tra
 	case i.Units > s.onHand-s.reserved:
 		result = reject("insufficient_stock")
 	}
-	const kind = "transfer_dispatch"
-	result, fresh, err := recordOutcome(ctx, tx, r.storeID, r.operationID, r.actorID, kind, payload, result, nil, nil)
-	if err != nil || !fresh {
-		return result, err
+	if err = recordOutcome(ctx, tx, r, kind, payload, result, nil, nil); err != nil {
+		return reservationResult{}, err
 	}
 	if result.Outcome == "committed" {
 		if err = applyEffect(ctx, tx, r.storeID, r.operationID, kind, i.Source, s, -i.Units, 0); err != nil {
@@ -90,7 +92,7 @@ func arriveTransfer(ctx context.Context, conn *pgx.Conn, r operationRef, kind st
 		(kind != "transfer_receive" && kind != "transfer_return") {
 		return reservationResult{}, ErrDemand
 	}
-	tx, err := store.BeginExclusiveOwner(ctx, conn, r.storeID, r.actorID)
+	tx, prior, err := beginOperation(ctx, conn, r, kind, true)
 	if err != nil {
 		return reservationResult{}, err
 	}
@@ -98,6 +100,9 @@ func arriveTransfer(ctx context.Context, conn *pgx.Conn, r operationRef, kind st
 	payload, err := json.Marshal(i)
 	if err != nil {
 		return reservationResult{}, err
+	}
+	if prior != nil {
+		return replay(ctx, tx, prior, payload)
 	}
 	var source, dest string
 	var remaining int64
@@ -134,9 +139,8 @@ func arriveTransfer(ctx context.Context, conn *pgx.Conn, r operationRef, kind st
 			result = reject("quantity_limit")
 		}
 	}
-	result, fresh, err := recordOutcome(ctx, tx, r.storeID, r.operationID, r.actorID, kind, payload, result, nil, nil)
-	if err != nil || !fresh {
-		return result, err
+	if err = recordOutcome(ctx, tx, r, kind, payload, result, nil, nil); err != nil {
+		return reservationResult{}, err
 	}
 	if result.Outcome == "committed" {
 		if err = applyEffect(ctx, tx, r.storeID, r.operationID, kind, target, s, i.Units, 0); err != nil {

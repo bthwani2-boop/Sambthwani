@@ -38,6 +38,12 @@ func TestRecoveredOutcomes(t *testing.T) {
 	if !errors.As(e, &pe) || pe.Code != "42501" {
 		t.Fatalf("restored writer mutated history: %v", e)
 	}
+	// A definitive rejection must also survive the changed reference state
+	// and independent database restore, even if a fresh request is invalid.
+	rejected, e := arriveTransfer(ctx, run, operationRef{fixtureID(700), fixtureID(739), fixtureID(701)}, "transfer_receive", transferArrival{DispatchID: fixtureID(725), Units: 251, Evidence: "synthetic arrival"})
+	if e != nil || rejected != reject("reference_unavailable") {
+		t.Fatalf("restored rejected retry %#v %v", rejected, e)
+	}
 	// Actual exact retry after independent restore leaves the same receipt.
 	r, e := arriveTransfer(ctx, run, operationRef{fixtureID(700), fixtureID(728), fixtureID(701)}, "transfer_receive", transferArrival{DispatchID: fixtureID(725), Units: 250, Evidence: "synthetic arrival"})
 	if e != nil || r != (reservationResult{Outcome: "committed"}) {
