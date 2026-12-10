@@ -84,7 +84,7 @@ func adjustStock(ctx context.Context, conn *pgx.Conn, r adjustmentRequest) (rese
 		return reservationResult{}, err
 	}
 	if result.Outcome == "committed" {
-		if err = applyEffect(ctx, tx, r.storeID, r.operationID, r.kind, i.StockID, s, delta, 0); err != nil {
+		if err = applyEffect(ctx, tx, r.storeID, r.operationID, r.kind, i.StockID, delta, 0); err != nil {
 			return reservationResult{}, err
 		}
 	}
@@ -185,7 +185,7 @@ func transitionHold(ctx context.Context, conn *pgx.Conn, r holdRequest) (reserva
 				if id == source {
 					delta = -delta
 				}
-				if err = applyEffect(ctx, tx, r.storeID, r.operationID, r.kind, id, stocks[id], 0, delta); err != nil {
+				if err = applyEffect(ctx, tx, r.storeID, r.operationID, r.kind, id, 0, delta); err != nil {
 					return reservationResult{}, err
 				}
 			}
@@ -195,7 +195,7 @@ func transitionHold(ctx context.Context, conn *pgx.Conn, r holdRequest) (reserva
 			if r.kind == "consume" {
 				onHandDelta = -i.Units
 			}
-			if err = applyEffect(ctx, tx, r.storeID, r.operationID, r.kind, source, s, onHandDelta, -i.Units); err != nil {
+			if err = applyEffect(ctx, tx, r.storeID, r.operationID, r.kind, source, onHandDelta, -i.Units); err != nil {
 				return reservationResult{}, err
 			}
 			_, err = tx.Exec(ctx, `UPDATE dsh.reservation SET remaining_units=remaining_units-$4 WHERE store_id=$1 AND operation_id=$2 AND line_id=$3`, r.storeID, i.OperationID, i.LineID, i.Units)

@@ -52,5 +52,26 @@ func TestRecoveredOutcomes(t *testing.T) {
 	if e = run.QueryRow(ctx, "SELECT on_hand FROM dsh.stock WHERE store_id=$1 AND id=$2", fixtureID(700), fixtureID(704)).Scan(&n); e != nil || n != dest {
 		t.Fatalf("restored retry changed quantity %d %v", n, e)
 	}
-	t.Log("restored original outcomes, current local authority, physical balances, price, restricted history and exact retry passed")
+	// A new write after restore must use the same projection and grants,
+	// rather than relying only on replay of a historical operation.
+	var rev int64
+	if e = run.QueryRow(ctx, "SELECT revision FROM dsh.stock WHERE store_id=$1 AND id=$2", fixtureID(700), fixtureID(703)).Scan(&rev); e != nil {
+		t.Fatal(e)
+	}
+	receipt := adjustmentRequest{storeID: fixtureID(700), actorID: fixtureID(701), operationID: fixtureID(799), kind: "receive", intent: adjustmentIntent{StockID: fixtureID(703), Units: 5, Evidence: "synthetic post-restore receipt"}}
+	for range 2 {
+		r, e = adjustStock(ctx, run, receipt)
+		if e != nil || r != (reservationResult{Outcome: "committed"}) {
+			t.Fatalf("restored new receipt/replay %#v %v", r, e)
+		}
+	}
+	var newRev int64
+	if e = run.QueryRow(ctx, "SELECT on_hand,revision FROM dsh.stock WHERE store_id=$1 AND id=$2", fixtureID(700), fixtureID(703)).Scan(&n, &newRev); e != nil || n != source+5 || newRev != rev+1 {
+		t.Fatalf("restored projection %d revision %d %v", n, newRev, e)
+	}
+	_, e = run.Exec(ctx, "UPDATE dsh.stock SET on_hand=0 WHERE store_id=$1 AND id=$2", fixtureID(700), fixtureID(703))
+	if !errors.As(e, &pe) || pe.Code != "42501" {
+		t.Fatalf("restored writer bypassed projection: %v", e)
+	}
+	t.Log("restored outcomes, balances, price, restricted history, exact retry and new attributed movement passed")
 }

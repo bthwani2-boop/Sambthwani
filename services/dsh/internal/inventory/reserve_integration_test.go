@@ -86,10 +86,31 @@ func TestPostgresReserve(t *testing.T) {
 	for i, id := range []string{a, b, c} {
 		loc := fixtureID(30 + i)
 		exec(admin, "INSERT INTO dsh.stock_location VALUES($1,$2)", store, loc)
-		exec(admin, "INSERT INTO dsh.stock(store_id,id,item_id,location_id,on_hand) VALUES($1,$2,$3,$4,1000)", store, id, item, loc)
+		exec(admin, "INSERT INTO dsh.stock(store_id,id,item_id,location_id) VALUES($1,$2,$3,$4)", store, id, item, loc)
 	}
-	exec(admin, "INSERT INTO dsh.stock(store_id,id,item_id,location_id,on_hand) VALUES($1,$2,$3,$4,1000)", storeB, foreign, item, location)
-	// These are synthetic initial counts, not receipts or admitted Stores.
+	exec(admin, "INSERT INTO dsh.stock(store_id,id,item_id,location_id) VALUES($1,$2,$3,$4)", storeB, foreign, item, location)
+	// Synthetic Store identities, but all physical quantities enter through
+	// the same attributed receipt writer used by other fixtures.
+	adjust := func(n int, s, owner, stock, kind string, units int64) {
+		t.Helper()
+		var revision int64
+		if kind == "correct" {
+			if e := admin.QueryRow(ctx, "SELECT revision FROM dsh.stock WHERE store_id=$1 AND id=$2", s, stock).Scan(&revision); e != nil {
+				t.Fatal(e)
+			}
+		}
+		got, e := adjustStock(ctx, run, adjustmentRequest{storeID: s, actorID: owner, operationID: fixtureID(n), kind: kind, intent: adjustmentIntent{StockID: stock, Units: units, ExpectedRevision: revision, Evidence: "synthetic physical evidence"}})
+		if e != nil || got != (reservationResult{Outcome: "committed"}) {
+			t.Fatalf("fixture movement %#v %v", got, e)
+		}
+	}
+	for i, id := range []string{a, b, c} {
+		adjust(90+i, store, actor, id, "receive", 1000)
+	}
+	adjust(93, storeB, actorB, foreign, "receive", 1000)
+	sqlDenied(run, "42501", "UPDATE dsh.stock SET on_hand=2000 WHERE store_id=$1 AND id=$2", store, a)
+	sqlDenied(admin, "42501", "UPDATE dsh.stock SET on_hand=2000 WHERE store_id=$1 AND id=$2", store, a)
+	sqlDenied(run, "23514", "UPDATE dsh.stock SET id=$3 WHERE store_id=$1 AND id=$2", store, a, fixtureID(94))
 	sqlDenied(admin, "23514", "INSERT INTO dsh.inventory_unit(store_id,item_id,canonical_unit,unit,numerator,denominator) VALUES($1,$2,'mg','bad',1,0)", store, item)
 	sqlDenied(admin, "23503", "INSERT INTO dsh.stock(store_id,id,item_id,location_id) VALUES($1,$2,$3,$4)", storeB, fixtureID(21), item, fixtureID(30))
 	sqlDenied(admin, "23505", "INSERT INTO dsh.stock(store_id,id,item_id,location_id) VALUES($1,$2,$3,$4)", store, fixtureID(22), item, fixtureID(30))
@@ -144,27 +165,27 @@ func TestPostgresReserve(t *testing.T) {
 	bad = req(104, line("x", a, "1", "mg"))
 	bad.operationID = "not-a-uuid"
 	wantErr(bad, ErrDemand)
-	checkCount("SELECT count(*) FROM dsh.inventory_operation", 0)
+	checkCount("SELECT count(*) FROM dsh.inventory_operation WHERE kind='reserve'", 0)
 	rejected := req(110, line("first", a, "700", "mg"), line("second", a, "0.7", "g"))
 	wantResult(run, rejected, "rejected", "insufficient_stock")
 	checkStock(a, 0)
 	wantResult(run, req(111, line("x", a, "200", "mg"), line("y", b, "1100", "mg")), "rejected", "insufficient_stock")
 	checkStock(a, 0)
 	checkStock(b, 0)
-	checkCount("SELECT count(*) FROM dsh.inventory_operation WHERE outcome='rejected'", 2)
+	checkCount("SELECT count(*) FROM dsh.inventory_operation WHERE kind='reserve' AND outcome='rejected'", 2)
 	checkCount("SELECT count(*) FROM dsh.reservation", 0)
 	sqlDenied(run, "23503", "INSERT INTO dsh.reservation(store_id,operation_id,line_id,stock_id,original_units,remaining_units) VALUES($1,$2,'rejected-effect',$3,1,1)", store, fixtureID(110), a)
 	sqlDenied(run, "23503", "INSERT INTO dsh.stock_effect(store_id,operation_id,stock_id,on_hand_delta,reserved_delta) VALUES($1,$2,$3,0,1)", store, fixtureID(110), a)
 
 	// Read a rejected outcome through a fresh connection after the count has
 	// changed. Equivalent units/order cannot re-evaluate the original decision.
-	exec(admin, "UPDATE dsh.stock SET on_hand=2000 WHERE store_id=$1 AND id=$2", store, a)
+	adjust(95, store, actor, a, "receive", 1000)
 	wantResult(other, req(110, line("second", a, "700", "mg"), line("first", a, "0.700", "g")), "rejected", "insufficient_stock")
 	wantErr(req(110, line("first", a, "1", "mg")), errIntentConflict)
 	wantErr(req(110, line("first", a, "700", "mg"), line("second", foreign, "700", "mg")), errIntentConflict)
 	wantErr(req(110, line("first", a, "700", "mg"), line("second", a, "700", "unknown")), errIntentConflict)
 	checkStock(a, 0)
-	exec(admin, "UPDATE dsh.stock SET on_hand=1000 WHERE store_id=$1 AND id=$2", store, a)
+	adjust(96, store, actor, a, "correct", 1000)
 	t.Log("authorized durable rejections, no partial stock effects, replay and conflict passed")
 	accepted := req(120, line("first", a, "400", "mg"), line("second", a, "0.3", "g"), line("third", b, "200", "mg"))
 	wantResult(run, accepted, "committed", "")
@@ -177,7 +198,12 @@ func TestPostgresReserve(t *testing.T) {
 	}
 	checkStock(a, 700)
 	checkStock(b, 200)
-	checkCount("SELECT count(*) FROM dsh.inventory_operation WHERE outcome='committed'", 1)
+	sqlDenied(run, "23514", "UPDATE dsh.reservation SET remaining_units=remaining_units-1 WHERE store_id=$1 AND operation_id=$2 AND line_id='first'", store, accepted.operationID)
+	// A committed reservation identity cannot acquire an unmatched movement.
+	sqlDenied(run, "23514", "INSERT INTO dsh.stock_effect(store_id,operation_id,stock_id,operation_kind,on_hand_delta,reserved_delta) VALUES($1,$2,$3,'reserve',0,5)", store, accepted.operationID, c)
+	checkStock(c, 0)
+	checkStock(a, 700)
+	checkCount("SELECT count(*) FROM dsh.inventory_operation WHERE kind='reserve' AND outcome='committed'", 1)
 	checkCount("SELECT count(*) FROM dsh.reservation", 3)
 	// Force a database failure after operation and counter/effect inserts.
 	// No product check is weakened; the added test constraint only rejects.
@@ -188,7 +214,7 @@ func TestPostgresReserve(t *testing.T) {
 		t.Fatalf("expected injected write failure, got %v", err)
 	}
 	checkStock(b, 200)
-	checkCount("SELECT count(*) FROM dsh.inventory_operation", 3)
+	checkCount("SELECT count(*) FROM dsh.inventory_operation WHERE kind='reserve'", 3)
 	exec(admin, "ALTER TABLE dsh.reservation DROP CONSTRAINT test_failure_only")
 	t.Log("committed batch, fresh-connection replay and native transaction rollback passed")
 
@@ -266,8 +292,8 @@ func TestPostgresReserve(t *testing.T) {
 		t.Fatalf("concurrent results %d/%d", committed, rejectedCount)
 	}
 	checkStock(c, 700)
-	checkCount("SELECT count(*) FROM dsh.inventory_operation WHERE outcome='committed'", 2)
-	checkCount("SELECT count(*) FROM dsh.inventory_operation WHERE outcome='rejected'", 3)
+	checkCount("SELECT count(*) FROM dsh.inventory_operation WHERE kind='reserve' AND outcome='committed'", 2)
+	checkCount("SELECT count(*) FROM dsh.inventory_operation WHERE kind='reserve' AND outcome='rejected'", 3)
 	t.Log("cross-connection lock wait, competing reservation and conservation passed")
 
 	// Exact concurrent replay of one identity must create a single effect.
@@ -278,7 +304,7 @@ func TestPostgresReserve(t *testing.T) {
 		}
 	}
 	checkStock(c, 800)
-	checkCount("SELECT count(*) FROM dsh.inventory_operation WHERE outcome='committed'", 3)
+	checkCount("SELECT count(*) FROM dsh.inventory_operation WHERE kind='reserve' AND outcome='committed'", 3)
 	// Different stock sets can race for one identity without sharing the
 	// physical row lock. The unique operation key must resolve the conflict.
 	wins, conflicts := 0, 0
@@ -307,11 +333,11 @@ func TestPostgresReserve(t *testing.T) {
 	}
 	checkStock(a, aHeld)
 	checkStock(b, bHeld)
-	checkCount("SELECT count(*) FROM dsh.inventory_operation WHERE outcome='committed'", 4)
+	checkCount("SELECT count(*) FROM dsh.inventory_operation WHERE kind='reserve' AND outcome='committed'", 4)
 	t.Log("concurrent exact replay and conflicting identity across distinct stocks passed")
 	exec(admin, "UPDATE dsh.store SET owner_person_id=$2 WHERE id=$1", store, actorB)
 	wantErr(accepted, errAuthority)
-	checkCount("SELECT count(*) FROM dsh.inventory_operation", 7)
+	checkCount("SELECT count(*) FROM dsh.inventory_operation WHERE kind='reserve'", 7)
 	checkStock(a, aHeld)
 	checkStock(b, bHeld)
 	checkStock(c, 800)
@@ -323,4 +349,10 @@ func TestPostgresReserve(t *testing.T) {
 	exerciseAdmission(t, ctx, admin, run, other)
 	exerciseTransfer(t, ctx, admin, run, other)
 	exerciseOutcomeReadback(t, ctx, admin, run, other)
+	// Check every Store and physical identity, not just selected fixtures.
+	checkCount(`SELECT count(*) FROM dsh.stock s WHERE
+		on_hand<>(SELECT coalesce(sum(on_hand_delta),0) FROM dsh.stock_effect e WHERE (e.store_id,e.stock_id)=(s.store_id,s.id))
+		OR reserved<>(SELECT coalesce(sum(reserved_delta),0) FROM dsh.stock_effect e WHERE (e.store_id,e.stock_id)=(s.store_id,s.id))
+		OR reserved<>(SELECT coalesce(sum(remaining_units),0) FROM dsh.reservation r WHERE (r.store_id,r.stock_id)=(s.store_id,s.id))`, 0)
+	t.Log("all stock identities conserved against immutable movements and live obligations")
 }

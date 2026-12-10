@@ -71,7 +71,7 @@ func dispatchTransfer(ctx context.Context, conn *pgx.Conn, r operationRef, i tra
 		return reservationResult{}, err
 	}
 	if result.Outcome == "committed" {
-		if err = applyEffect(ctx, tx, r.storeID, r.operationID, kind, i.Source, s, -i.Units, 0); err != nil {
+		if err = applyEffect(ctx, tx, r.storeID, r.operationID, kind, i.Source, -i.Units, 0); err != nil {
 			return reservationResult{}, err
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO dsh.stock_transfer(store_id,dispatch_id,source_stock_id,destination_stock_id,item_id)
@@ -143,7 +143,7 @@ func arriveTransfer(ctx context.Context, conn *pgx.Conn, r operationRef, kind st
 		return reservationResult{}, err
 	}
 	if result.Outcome == "committed" {
-		if err = applyEffect(ctx, tx, r.storeID, r.operationID, kind, target, s, i.Units, 0); err != nil {
+		if err = applyEffect(ctx, tx, r.storeID, r.operationID, kind, target, i.Units, 0); err != nil {
 			return reservationResult{}, err
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO dsh.stock_transfer_arrival(store_id,operation_id,dispatch_id,source_stock_id,destination_stock_id,kind)

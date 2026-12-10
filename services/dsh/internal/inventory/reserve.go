@@ -177,7 +177,7 @@ func reserve(ctx context.Context, conn *pgx.Conn, req reservationRequest) (reser
 	}
 	if result.Outcome == "committed" {
 		for _, total := range intent.Demand.Totals {
-			if err = applyEffect(ctx, tx, req.storeID, req.operationID, "reserve", total.StockID, snapshots[total.StockID], 0, total.Quanta); err != nil {
+			if err = applyEffect(ctx, tx, req.storeID, req.operationID, "reserve", total.StockID, 0, total.Quanta); err != nil {
 				return reservationResult{}, err
 			}
 		}

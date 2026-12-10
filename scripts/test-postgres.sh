@@ -92,6 +92,74 @@ run_tests() {
   d exec --user 65532:65532 "${envs[@]}" "$name" /tmp/sambthwani.test -test.v -test.count=1 "-test.run=$pattern"
 }
 
+# Exercise the real 0007 -> 0008 upgrade on an independent populated database.
+# Legacy fixture rows represent previously committed movements, not new
+# product writes. First show an inconsistent historical count fails closed.
+upgrade_dsh() {
+  local name="$1" db=sambthwani_upgrade_reference migration
+  d exec "$name" createdb -U postgres "$db"
+  for migration in services/dsh/migrations/000[1-7]_*.sql; do
+    d exec -i "$name" psql -X -U postgres -d "$db" -q -v ON_ERROR_STOP=1 < "$migration"
+  done
+  d exec -i "$name" psql -X -U postgres -d "$db" -q -v ON_ERROR_STOP=1 <<'SQL'
+BEGIN;
+INSERT INTO dsh.store(id,owner_person_id,relation)
+VALUES('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000002','DIRECT');
+INSERT INTO dsh.inventory_item(store_id,id,canonical_unit,increment,quantity_limit)
+VALUES('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000003','mg',5,1000);
+INSERT INTO dsh.stock_location(store_id,id)
+VALUES('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000004');
+INSERT INTO dsh.stock(store_id,id,item_id,location_id,on_hand,reserved,revision)
+VALUES('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000005',
+       '00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000004',105,20,3);
+INSERT INTO dsh.inventory_operation(store_id,id,actor_person_id,kind,intent,outcome)
+VALUES('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000006',
+       '00000000-0000-0000-0000-000000000002','receive','{"Intent":{"StockID":"00000000-0000-0000-0000-000000000005","Units":100,"ExpectedRevision":0,"Evidence":"synthetic receipt"},"Unit":"mg","PolicyVersion":1}','committed'),
+      ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000007',
+       '00000000-0000-0000-0000-000000000002','reserve','{"Demand":{"Lines":[{"LineID":"held","StockID":"00000000-0000-0000-0000-000000000005","Unit":"mg","Quanta":20}],"Totals":[{"StockID":"00000000-0000-0000-0000-000000000005","Unit":"mg","Quanta":20}]},"Policies":[{"StockID":"00000000-0000-0000-0000-000000000005","Version":1}]}','committed');
+INSERT INTO dsh.stock_effect(store_id,operation_id,stock_id,operation_kind,on_hand_delta,reserved_delta)
+VALUES('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000006',
+       '00000000-0000-0000-0000-000000000005','receive',100,0),
+      ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000007',
+       '00000000-0000-0000-0000-000000000005','reserve',0,20);
+INSERT INTO dsh.reservation(store_id,operation_id,line_id,stock_id,original_units,remaining_units)
+VALUES('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000007',
+       'held','00000000-0000-0000-0000-000000000005',20,20);
+GRANT USAGE ON SCHEMA dsh TO dsh_runtime;
+GRANT SELECT ON ALL TABLES IN SCHEMA dsh TO dsh_runtime;
+GRANT UPDATE(on_hand,reserved,revision) ON dsh.stock TO dsh_runtime;
+COMMIT;
+SQL
+  if d exec -i "$name" psql -X -U postgres -d "$db" -q -v ON_ERROR_STOP=1 \
+    < services/dsh/migrations/0008_stock_conservation.sql > "$tmp/upgrade-denial.log" 2>&1; then
+    echo 'unattributed legacy quantity was admitted' >&2
+    return 1
+  fi
+  grep -F 'unattributed stock or reservation balance' "$tmp/upgrade-denial.log"
+  [[ "$(d exec "$name" psql -X -U postgres -d "$db" -Atqc \
+    "SELECT on_hand||':'||reserved||':'||revision FROM dsh.stock")" == '105:20:3' ]]
+  [[ "$(d exec "$name" psql -X -U postgres -d "$db" -Atqc \
+    "SELECT to_regprocedure('dsh.project_stock_effect()') IS NULL")" == 't' ]]
+  # Remove only the deliberate synthetic corruption in the old test schema.
+  # No migration fixes or invents real historical evidence.
+  d exec "$name" psql -X -U postgres -d "$db" -q -v ON_ERROR_STOP=1 \
+    -c 'UPDATE dsh.stock SET on_hand=100'
+  d exec "$name" pg_dump -U postgres -d "$db" --schema=dsh --data-only --inserts \
+    --restrict-key=SambthwaniTestRestore > "$tmp/upgrade-before.sql"
+  d exec -i "$name" psql -X -U postgres -d "$db" -q -v ON_ERROR_STOP=1 \
+    < services/dsh/migrations/0008_stock_conservation.sql
+  d exec "$name" pg_dump -U postgres -d "$db" --schema=dsh --data-only --inserts \
+    --restrict-key=SambthwaniTestRestore > "$tmp/upgrade-after.sql"
+  diff -u "$tmp/upgrade-before.sql" "$tmp/upgrade-after.sql"
+  if d exec "$name" psql -X -U postgres -d "$db" -q -v ON_ERROR_STOP=1 \
+    -c 'SET ROLE dsh_runtime; UPDATE dsh.stock SET on_hand=101' > "$tmp/legacy-grant-denial.log" 2>&1; then
+    echo 'legacy grant bypassed movement projection' >&2
+    return 1
+  fi
+  grep -F 'stock counters change only through an attributed movement' "$tmp/legacy-grant-denial.log"
+  echo 'dsh: populated upgrade preserved history and denied unattributed quantity and legacy direct writes'
+}
+
 start_db "$source_db"
 roles "$source_db"
 if [[ "$service" == dsh ]]; then
@@ -104,10 +172,11 @@ GRANT INSERT ON dsh.store,dsh.product,dsh.variant,dsh.offer,dsh.catalogue_operat
     dsh.reservation,dsh.stock_effect,dsh.stock_transfer,dsh.stock_transfer_arrival TO dsh_runtime;
 GRANT INSERT(store_id,id,item_id,location_id) ON dsh.stock TO dsh_runtime;
 GRANT UPDATE(id) ON dsh.store,dsh.inventory_item TO dsh_runtime;
-GRANT UPDATE(on_hand,reserved,revision) ON dsh.stock TO dsh_runtime;
+GRANT UPDATE(id) ON dsh.stock TO dsh_runtime;
 GRANT UPDATE(stock_id,remaining_units) ON dsh.reservation TO dsh_runtime;
 SQL
   run_tests "$source_db" integration '^Test'
+  upgrade_dsh "$source_db"
 else
   sql "$source_db" -q < services/wlt/migrations/0001_currency_policy.sql
   sql "$source_db" -q -c 'GRANT USAGE ON SCHEMA wlt TO wlt_reader; GRANT SELECT ON ALL TABLES IN SCHEMA wlt TO wlt_reader'

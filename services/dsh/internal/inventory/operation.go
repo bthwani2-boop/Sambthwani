@@ -148,18 +148,10 @@ func lockStock(ctx context.Context, tx pgx.Tx, store, id string) (stockSnapshot,
 	return s, err
 }
 
-// applyEffect is the only stock counter writer. All callers have locked the
-// record and validated the domain transition. Native constraints still apply.
-func applyEffect(ctx context.Context, tx pgx.Tx, store, op, kind, id string, s stockSnapshot, onHandDelta, reservedDelta int64) error {
-	tag, err := tx.Exec(ctx, `UPDATE dsh.stock SET on_hand=on_hand+$3,reserved=reserved+$4,revision=revision+1
-		WHERE store_id=$1 AND id=$2 AND revision=$5`, store, id, onHandDelta, reservedDelta, s.revision)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() != 1 {
-		return errors.New("locked stock invariant changed")
-	}
-	_, err = tx.Exec(ctx, `INSERT INTO dsh.stock_effect(store_id,operation_id,stock_id,operation_kind,on_hand_delta,reserved_delta)
+// applyEffect inserts the authoritative movement. PostgreSQL materializes
+// the locked stock row from that movement in the same transaction.
+func applyEffect(ctx context.Context, tx pgx.Tx, store, op, kind, id string, onHandDelta, reservedDelta int64) error {
+	_, err := tx.Exec(ctx, `INSERT INTO dsh.stock_effect(store_id,operation_id,stock_id,operation_kind,on_hand_delta,reserved_delta)
 		VALUES($1,$2,$3,$4,$5,$6)`, store, op, id, kind, onHandDelta, reservedDelta)
 	return err
 }
