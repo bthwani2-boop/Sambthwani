@@ -33,8 +33,8 @@ trap 'exit 143' TERM
 d image inspect "$image" >/dev/null 2>&1 || d pull --platform linux/amd64 "$image"
 (
   cd "services/$service"
-  GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags integration -c -o "$tmp/integration.test" "$package"
-  GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags integration,recovery -c -o "$tmp/recovery.test" "$package"
+  GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags integration -covermode=atomic -coverpkg=./... -c -o "$tmp/integration.test" "$package"
+  GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags integration,recovery -covermode=atomic -coverpkg=./... -c -o "$tmp/recovery.test" "$package"
 )
 sha256sum "$tmp/"*.test
 
@@ -79,7 +79,7 @@ dsn() {
   printf 'postgresql://%s:%s@127.0.0.1:5432/%s?sslmode=disable' "$principal" "$pass" "$database"
 }
 run_tests() {
-  local name="$1" binary="$2" pattern="$3"
+  local name="$1" binary="$2" pattern="$3" report="$4"
   local envs=()
   d exec -i "$name" sh -c 'cat > /tmp/sambthwani.test && chmod 0555 /tmp/sambthwani.test' < "$tmp/$binary.test"
   if [[ "$service" == dsh ]]; then
@@ -89,7 +89,9 @@ run_tests() {
       -e "WLT_TEST_PROPOSE_DSN=$(dsn wlt_proposer)" -e "WLT_TEST_REVIEW_DSN=$(dsn wlt_reviewer)" \
       -e "WLT_TEST_ACTIVATE_DSN=$(dsn wlt_activator)")
   fi
-  d exec --user 65532:65532 "${envs[@]}" "$name" /tmp/sambthwani.test -test.v -test.count=1 "-test.run=$pattern"
+  d exec --user 65532:65532 "${envs[@]}" "$name" /tmp/sambthwani.test -test.v -test.count=1 "-test.run=$pattern" "-test.coverprofile=/tmp/$report.out"
+  d exec "$name" cat "/tmp/$report.out" > "$tmp/$report.out"
+  test -s "$tmp/$report.out"
 }
 
 # Exercise the real 0007 -> 0008 upgrade on an independent populated database.
@@ -261,12 +263,12 @@ GRANT UPDATE(id) ON dsh.store,dsh.inventory_item TO dsh_runtime;
 GRANT UPDATE(id) ON dsh.stock TO dsh_runtime;
 GRANT UPDATE(line_id) ON dsh.reservation TO dsh_runtime;
 SQL
-  run_tests "$source_db" integration '^Test'
+  run_tests "$source_db" integration '^Test' postgres-integration
   upgrade_dsh "$source_db"
 else
   sql "$source_db" -q < services/wlt/migrations/0001_currency_policy.sql
   sql "$source_db" -q -c 'GRANT USAGE ON SCHEMA wlt TO wlt_reader; GRANT SELECT ON ALL TABLES IN SCHEMA wlt TO wlt_reader'
-  run_tests "$source_db" integration '^(TestPostgresCurrencyPolicy|TestReferenceValidation)$'
+  run_tests "$source_db" integration '^(TestPostgresCurrencyPolicy|TestReferenceValidation)$' postgres-policy
   sql "$source_db" -q < services/wlt/migrations/0002_currency_decisions.sql
   sql "$source_db" -q <<'SQL'
 GRANT USAGE ON SCHEMA wlt TO wlt_proposer,wlt_reviewer,wlt_activator;
@@ -276,7 +278,7 @@ GRANT INSERT ON wlt.currency_proposal TO wlt_proposer;
 GRANT INSERT ON wlt.currency_review TO wlt_reviewer;
 GRANT INSERT ON wlt.currency_policy TO wlt_activator;
 SQL
-  run_tests "$source_db" integration '^TestCurrencyDecisions$'
+  run_tests "$source_db" integration '^TestCurrencyDecisions$' postgres-decisions
 fi
 
 # PostgreSQL can flatten associative AND trees when parsing its own DDL.
@@ -311,8 +313,10 @@ diff -u "$tmp/original.schema" "$tmp/restored.schema"
 diff -u "$tmp/original.data" "$tmp/restored.data"
 echo "$service: independent database restore matched schema, grants and data"
 if [[ "$service" == dsh ]]; then
-  run_tests "$restore_db" recovery '^TestRecoveredOutcomes$'
+  run_tests "$restore_db" recovery '^TestRecoveredOutcomes$' postgres-recovery
 else
-  run_tests "$restore_db" recovery '^TestRecoveredCurrencyDecisions$'
+  run_tests "$restore_db" recovery '^TestRecoveredCurrencyDecisions$' postgres-recovery
 fi
+mkdir -p "services/$service/coverage"
+cp "$tmp/"*.out "services/$service/coverage/"
 echo "$service: PostgreSQL integration and recovery passed"
