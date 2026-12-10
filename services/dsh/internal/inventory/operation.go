@@ -9,28 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// All current inventory writers share the same Store authority boundary.
-// actor must already be verified by the future DSH entry point.
-func beginOwner(ctx context.Context, conn *pgx.Conn, store, actor string) (pgx.Tx, error) {
-	if !canonicalUUID.MatchString(store) || !canonicalUUID.MatchString(actor) {
-		return nil, ErrDemand
-	}
-	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return nil, err
-	}
-	var owner string
-	err = tx.QueryRow(ctx, "SELECT owner_person_id::text FROM dsh.store WHERE id=$1 FOR SHARE", store).Scan(&owner)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && owner != actor) {
-		err = errAuthority
-	}
-	if err != nil {
-		rollback(tx)
-		return nil, err
-	}
-	return tx, nil
-}
-
 func rollback(tx pgx.Tx) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

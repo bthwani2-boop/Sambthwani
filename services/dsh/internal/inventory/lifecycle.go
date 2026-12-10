@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/bthwani2-boop/Sambthwani/services/dsh/internal/store"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -31,13 +32,13 @@ func boundedReference(s string) bool {
 
 func adjustStock(ctx context.Context, conn *pgx.Conn, r adjustmentRequest) (reservationResult, error) {
 	i := r.intent
-	if !canonicalUUID.MatchString(r.operationID) || !canonicalUUID.MatchString(i.StockID) || !boundedReference(i.Evidence) ||
+	if !store.ValidID(r.operationID) || !store.ValidID(i.StockID) || !boundedReference(i.Evidence) ||
 		(r.kind != "receive" && r.kind != "correct") || i.Units < 0 ||
 		(r.kind == "receive" && (i.Units == 0 || i.ExpectedRevision != 0)) ||
 		(r.kind == "correct" && i.ExpectedRevision <= 0) {
 		return reservationResult{}, ErrDemand
 	}
-	tx, err := beginOwner(ctx, conn, r.storeID, r.actorID)
+	tx, err := store.BeginOwner(ctx, conn, r.storeID, r.actorID)
 	if err != nil {
 		return reservationResult{}, err
 	}
@@ -97,14 +98,14 @@ type holdRequest struct {
 
 func transitionHold(ctx context.Context, conn *pgx.Conn, r holdRequest) (reservationResult, error) {
 	i := r.intent
-	if !canonicalUUID.MatchString(r.operationID) || !canonicalUUID.MatchString(i.OperationID) ||
+	if !store.ValidID(r.operationID) || !store.ValidID(i.OperationID) ||
 		!validID(i.LineID) || len(i.LineID) > 128 || !utf8.ValidString(i.LineID) || strings.ContainsRune(i.LineID, 0) || i.Units <= 0 ||
 		(r.kind != "release" && r.kind != "consume" && r.kind != "move") ||
-		(r.kind == "move" && !canonicalUUID.MatchString(i.Destination)) ||
+		(r.kind == "move" && !store.ValidID(i.Destination)) ||
 		(r.kind != "move" && i.Destination != "") {
 		return reservationResult{}, ErrDemand
 	}
-	tx, err := beginOwner(ctx, conn, r.storeID, r.actorID)
+	tx, err := store.BeginOwner(ctx, conn, r.storeID, r.actorID)
 	if err != nil {
 		return reservationResult{}, err
 	}

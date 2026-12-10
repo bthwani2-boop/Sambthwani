@@ -4,22 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/bthwani2-boop/Sambthwani/services/dsh/internal/store"
 	"github.com/jackc/pgx/v5"
 )
 
 var (
-	errAuthority      = errors.New("stock operation not authorized")
+	errAuthority      = store.ErrAuthority
 	errIntentConflict = errors.New("stock operation identity conflicts")
 	errStockReference = errors.New("stock reference unavailable")
 	errOutcomeUnknown = errors.New("stock operation commit outcome unknown")
 )
-
-var canonicalUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // reservationRequest is internal only. actorID must come from a verified
 // Identity context in the future DSH owner entry point, never client data.
@@ -51,12 +49,12 @@ type reservationIntent struct {
 }
 
 func (r reservationRequest) validate() ([]string, error) {
-	if !canonicalUUID.MatchString(r.storeID) || !canonicalUUID.MatchString(r.operationID) || !canonicalUUID.MatchString(r.actorID) || len(r.lines) == 0 {
+	if !store.ValidID(r.storeID) || !store.ValidID(r.operationID) || !store.ValidID(r.actorID) || len(r.lines) == 0 {
 		return nil, ErrDemand
 	}
 	stocks := make(map[string]struct{})
 	for _, l := range r.lines {
-		if !canonicalUUID.MatchString(l.StockID) || !validID(l.LineID) || len(l.LineID) > 128 || !utf8.ValidString(l.LineID) || strings.ContainsRune(l.LineID, 0) {
+		if !store.ValidID(l.StockID) || !validID(l.LineID) || len(l.LineID) > 128 || !utf8.ValidString(l.LineID) || strings.ContainsRune(l.LineID, 0) {
 			return nil, ErrDemand
 		}
 		stocks[l.StockID] = struct{}{}
@@ -77,7 +75,7 @@ func reserve(ctx context.Context, conn *pgx.Conn, req reservationRequest) (reser
 	if err != nil {
 		return reservationResult{}, err
 	}
-	tx, err := beginOwner(ctx, conn, req.storeID, req.actorID)
+	tx, err := store.BeginOwner(ctx, conn, req.storeID, req.actorID)
 	if err != nil {
 		return reservationResult{}, err
 	}
