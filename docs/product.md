@@ -19,6 +19,24 @@ Each fact has one accountable owner. Identity establishes the person and general
 
 A single Store order never merges obligations of several merchants. A cross-owner or multi-Store operation reports incomplete/unknown effects honestly and reconciles by original identities before retrying. Record attributable outcomes and retain legal rights through changed rules, roles, versions and failures. Future services reuse permitted contracts without creating another person identity, wallet or ledger. Do not prebuild speculative modules.
 
+## Cross-owner outcome contract
+
+The initiating business owner assigns a stable operation identity before invoking any external effect and binds that identity to the authorized intent, including relevant entity, version and amount/unit or agreement references. The receiving owner validates current authority and its own invariants, then provides a durable outcome reference. An identical authorized retry is not a new action; changed intent under the same identity is a conflict. Do not prescribe a transport, a new workflow engine or a distributed database transaction solely to implement these semantics.
+
+An operation that depends on several owners may have a committed effect at one owner and an unresolved effect at another. The initiating owner records the known effect references and reconciles the unresolved outcome through the original identities. Timeout, transport failure, client termination and a missing acknowledgement are not proof of rejection. Do not release stock, reassign custody, repeat a debit or announce completion by inferring a missing result. Compensation is a new attributable, authorized owner operation linked to its original effect, not erasure of committed history. The affected owners retain their own durable records; a composed status is a read model and never a second owner.
+
+| Scenario | Required observable outcome |
+| --- | --- |
+| Checkout response is lost after a WLT effect | Reconcile the original payment reference; at most one effective payment allocation and one order per Store; recover or lawfully compensate the reserved stock and money |
+| A later Store child cannot complete | Preserve independent committed children, disclose the partial result, and reconcile or compensate only affected obligations |
+| Two Captains accept one opportunity | At most one effective assignment; any losing or unresolved WLT reservation is reconciled without double use or premature release |
+| A Captain is reassigned after custody began | Deny ordinary reassignment until the authorized custody recovery and relevant WLT outcome are proven |
+| Cancellation conflicts with collection or pickup | Resolve the authoritative stage and effects; apply only permitted transitions and original-reference financial adjustment |
+| A provider or owner reports an unknown settlement | Retain the unresolved obligation; query the original reference before any retry and deny a second settlement |
+| Authorization is revoked or scope changes during a request | Enforce current authority at the actual protected owner; no stale client response grants rights or leaks another scope |
+
+Acceptance requires actual interruption, concurrent and negative-path tests against the selected owners, including restart and durable readback. Define the exact owner API outcomes, deadlines, retry and compensation contracts as part of each implementation, with explicit treatment of unresolved results. See [DSH](commerce.md) and [WLT](finance.md) for local invariants.
+
 ## Applications and experience
 
 | Surface | Target journeys |
