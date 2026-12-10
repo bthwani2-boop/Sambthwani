@@ -23,8 +23,8 @@ func exerciseTransfer(t *testing.T, ctx context.Context, admin, run, other *pgx.
 			t.Fatal(e)
 		}
 	}
-	req := func(n int) admissionRequest {
-		return admissionRequest{storeID: s, actorID: a, operationID: fixtureID(n)}
+	req := func(n int) operationRef {
+		return operationRef{storeID: s, actorID: a, operationID: fixtureID(n)}
 	}
 	want := func(got reservationResult, e error, outcome, reason string) {
 		t.Helper()

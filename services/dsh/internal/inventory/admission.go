@@ -14,10 +14,6 @@ import (
 // Admission commands are internal, owner-local operations. Actor must already
 // be verified for the current Store and applicable admission privilege.
 // No external endpoint or actual Identity verification is implied.
-type admissionRequest struct {
-	storeID, operationID, actorID string
-}
-
 type itemIntent struct {
 	ItemID, CanonicalUnit string
 	Increment, Limit      int64
@@ -62,7 +58,7 @@ func admissionConflict() reservationResult { return reject("identity_conflict") 
 // admitIdentity shares the existing operation record and commit boundary.
 // The exclusive Store lock serializes identity creation with the existing
 // catalogue, stock and local ownership writers. No independent stock engine.
-func admitIdentity(ctx context.Context, conn *pgx.Conn, r admissionRequest, kind string, intent any,
+func admitIdentity(ctx context.Context, conn *pgx.Conn, r operationRef, kind string, intent any,
 	decide func(pgx.Tx) (reservationResult, error), write func(pgx.Tx) error) (reservationResult, error) {
 	if !store.ValidID(r.operationID) {
 		return reservationResult{}, ErrDemand
@@ -100,7 +96,7 @@ func exists(ctx context.Context, tx pgx.Tx, sql string, args ...any) (bool, erro
 
 // createItem admits a stable physical item and its initial exact measure
 // policy. No price, quantity, stock location or unit policy update is created.
-func createItem(ctx context.Context, conn *pgx.Conn, r admissionRequest, i itemIntent) (reservationResult, error) {
+func createItem(ctx context.Context, conn *pgx.Conn, r operationRef, i itemIntent) (reservationResult, error) {
 	i, err := canonicalItemIntent(i)
 	if err != nil {
 		return reservationResult{}, err
@@ -131,7 +127,7 @@ func createItem(ctx context.Context, conn *pgx.Conn, r admissionRequest, i itemI
 
 // createLocation creates only the Store-local stock location identity.
 // It does not admit geography, a warehouse address or delivery eligibility.
-func createLocation(ctx context.Context, conn *pgx.Conn, r admissionRequest, i locationIntent) (reservationResult, error) {
+func createLocation(ctx context.Context, conn *pgx.Conn, r operationRef, i locationIntent) (reservationResult, error) {
 	if !store.ValidID(i.LocationID) {
 		return reservationResult{}, ErrDemand
 	}
@@ -153,7 +149,7 @@ func createLocation(ctx context.Context, conn *pgx.Conn, r admissionRequest, i l
 // openStock creates one initially empty stock identity for the existing
 // item/location pair. Receipt and correction remain the only initial
 // quantity writers and retain their existing attributed stock effects.
-func openStock(ctx context.Context, conn *pgx.Conn, r admissionRequest, i openStockIntent) (reservationResult, error) {
+func openStock(ctx context.Context, conn *pgx.Conn, r operationRef, i openStockIntent) (reservationResult, error) {
 	if !store.ValidID(i.StockID) || !store.ValidID(i.ItemID) || !store.ValidID(i.LocationID) {
 		return reservationResult{}, ErrDemand
 	}

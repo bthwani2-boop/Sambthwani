@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/bthwani2-boop/Sambthwani/services/dsh/internal/store"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -24,6 +25,41 @@ func commitOperation(ctx context.Context, tx pgx.Tx, result reservationResult) (
 
 func reject(reason string) reservationResult {
 	return reservationResult{Outcome: "rejected", Reason: reason}
+}
+
+// operationRef binds a Store-local operation to its original actor.
+type operationRef struct{ storeID, operationID, actorID string }
+
+// operationOutcome is the original recorded decision, not current stock state.
+type operationOutcome struct {
+	Kind   string
+	Result reservationResult
+}
+
+var errOutcomeUnavailable = errors.New("stock operation outcome unavailable")
+
+// readOutcome reconciles by original identity without re-running an effect.
+// Caller must verify current Identity disclosure privilege. Current local
+// Store ownership and original actor are both required. Absence is unresolved.
+func readOutcome(ctx context.Context, conn *pgx.Conn, r operationRef) (operationOutcome, error) {
+	if !store.ValidID(r.operationID) {
+		return operationOutcome{}, ErrDemand
+	}
+	tx, err := store.BeginOwner(ctx, conn, r.storeID, r.actorID)
+	if err != nil {
+		return operationOutcome{}, err
+	}
+	defer rollback(tx)
+	var o operationOutcome
+	err = tx.QueryRow(ctx, `SELECT kind,outcome,coalesce(reason,'') FROM dsh.inventory_operation
+ WHERE store_id=$1 AND id=$2 AND actor_person_id=$3`, r.storeID, r.operationID, r.actorID).Scan(&o.Kind, &o.Result.Outcome, &o.Result.Reason)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return operationOutcome{}, errOutcomeUnavailable
+	}
+	if err != nil {
+		return operationOutcome{}, err
+	}
+	return o, nil
 }
 
 // recordOutcome uses the same unique identity and actor/intent binding for

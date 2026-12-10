@@ -314,4 +314,5 @@ func TestPostgresReserve(t *testing.T) {
 	exercisePrices(t, ctx, admin, run, other)
 	exerciseAdmission(t, ctx, admin, run, other)
 	exerciseTransfer(t, ctx, admin, run, other)
+	exerciseOutcomeReadback(t, ctx, admin, run, other)
 }

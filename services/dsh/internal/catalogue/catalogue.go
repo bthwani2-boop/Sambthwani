@@ -41,6 +41,38 @@ func conflict() Result    { return Result{Outcome: "rejected", Reason: "identity
 func unavailable() Result { return Result{Outcome: "rejected", Reason: "reference_unavailable"} }
 func committed() Result   { return Result{Outcome: "committed"} }
 
+// OperationOutcome is the original recorded decision, not current catalogue state.
+type OperationOutcome struct {
+	Kind   string
+	Result Result
+}
+
+var ErrOutcomeUnavailable = errors.New("catalogue operation outcome unavailable")
+
+// ReadOutcome reconciles without repeating a catalogue or price command.
+// Caller must verify current Identity disclosure privilege; current local
+// Store ownership and original actor must both match. Absence is unresolved.
+func ReadOutcome(ctx context.Context, conn *pgx.Conn, storeID, actor, op string) (OperationOutcome, error) {
+	if !store.ValidID(op) {
+		return OperationOutcome{}, ErrInput
+	}
+	tx, err := store.BeginOwner(ctx, conn, storeID, actor)
+	if err != nil {
+		return OperationOutcome{}, err
+	}
+	defer rollback(tx)
+	var o OperationOutcome
+	err = tx.QueryRow(ctx, `SELECT kind,outcome,coalesce(reason,'') FROM dsh.catalogue_operation
+ WHERE store_id=$1 AND id=$2 AND actor_person_id=$3`, storeID, op, actor).Scan(&o.Kind, &o.Result.Outcome, &o.Result.Reason)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return OperationOutcome{}, ErrOutcomeUnavailable
+	}
+	if err != nil {
+		return OperationOutcome{}, err
+	}
+	return o, nil
+}
+
 // execute serializes catalogue writers through the canonical Store owner
 // row, before checking or claiming the operation identity. A native savepoint
 // rolls back all draft mutations on definitive business rejection; the

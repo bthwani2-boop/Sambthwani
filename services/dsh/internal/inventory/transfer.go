@@ -25,7 +25,7 @@ type transferArrival struct {
 
 // dispatchTransfer moves unreserved physical quantity into transit. Neither
 // a reservation relocation nor an anticipated receipt creates destination stock.
-func dispatchTransfer(ctx context.Context, conn *pgx.Conn, r admissionRequest, i transferDispatch) (reservationResult, error) {
+func dispatchTransfer(ctx context.Context, conn *pgx.Conn, r operationRef, i transferDispatch) (reservationResult, error) {
 	if !store.ValidID(r.operationID) || !store.ValidID(i.Source) || !store.ValidID(i.Destination) ||
 		i.Units <= 0 || i.ExpectedRevision <= 0 || !boundedReference(i.Evidence) {
 		return reservationResult{}, ErrDemand
@@ -85,7 +85,7 @@ func dispatchTransfer(ctx context.Context, conn *pgx.Conn, r admissionRequest, i
 // verified return to the original source. Outstanding transit is derived
 // from the dispatch and arrival effects in the same locked Store, never
 // a second balance. A lost/cancelled delivery is not proof of return.
-func arriveTransfer(ctx context.Context, conn *pgx.Conn, r admissionRequest, kind string, i transferArrival) (reservationResult, error) {
+func arriveTransfer(ctx context.Context, conn *pgx.Conn, r operationRef, kind string, i transferArrival) (reservationResult, error) {
 	if !store.ValidID(r.operationID) || !store.ValidID(i.DispatchID) || i.Units <= 0 || !boundedReference(i.Evidence) ||
 		(kind != "transfer_receive" && kind != "transfer_return") {
 		return reservationResult{}, ErrDemand

@@ -23,8 +23,8 @@ func exerciseAdmission(t *testing.T, ctx context.Context, admin, run, other *pgx
 			t.Fatalf("store %s %v", got, e)
 		}
 	}
-	req := func(n int) admissionRequest {
-		return admissionRequest{storeID: s, actorID: a, operationID: fixtureID(n)}
+	req := func(n int) operationRef {
+		return operationRef{storeID: s, actorID: a, operationID: fixtureID(n)}
 	}
 	want := func(got reservationResult, e error, outcome, reason string) {
 		t.Helper()
@@ -129,7 +129,7 @@ func exerciseAdmission(t *testing.T, ctx context.Context, admin, run, other *pgx
 	duplicate.StockID = fixtureID(615)
 	r, e = openStock(ctx, run, req(625), duplicate)
 	want(r, e, "rejected", "identity_conflict")
-	foreignReq := admissionRequest{storeID: b, actorID: actorB, operationID: fixtureID(626)}
+	foreignReq := operationRef{storeID: b, actorID: actorB, operationID: fixtureID(626)}
 	r, e = openStock(ctx, run, foreignReq, open)
 	want(r, e, "rejected", "reference_unavailable")
 	foreignReq.actorID = a
