@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bthwani2-boop/Sambthwani/services/dsh/internal/store"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -85,5 +86,17 @@ func TestRecoveredOutcomes(t *testing.T) {
 		t.Fatalf("restored measure projection %d %v", n, e)
 	}
 	exerciseMeasureIntegrity(t, ctx, run)
+	admin := integrationConnection(t, ctx, "DSH_TEST_ADMIN_DSN", "recovery-store-admin")
+	exerciseStoreAdmissionIntegrity(t, ctx, admin, run)
+	// Retained creation replay and a new admitted draft both work with the
+	// restored native grants, without granting a second writer.
+	oldDraft := store.DraftIntent{StoreID: fixtureID(312), OperationID: fixtureID(320), Name: "Other Merchant", Relation: "DIRECT"}
+	newDraft := store.DraftIntent{StoreID: fixtureID(364), OperationID: fixtureID(365), Name: "Recovered draft", Relation: "MARKETPLACE"}
+	for _, i := range []store.DraftIntent{oldDraft, newDraft, newDraft} {
+		if id, err := store.CreateDraft(ctx, run, fixtureID(301), i); err != nil || id != i.StoreID {
+			t.Fatalf("restored Store draft %q %v", id, err)
+		}
+	}
+
 	t.Log("restored outcomes, balances, price, restricted history, exact retry, new movement and identity admission passed")
 }

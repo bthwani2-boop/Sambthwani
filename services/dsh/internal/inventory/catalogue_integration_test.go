@@ -156,5 +156,6 @@ func exerciseCatalogue(t *testing.T, ctx context.Context, admin, run, other *pgx
 	}
 	exec(admin, "UPDATE dsh.store SET owner_person_id=$2 WHERE id=$1", a, otherActor)
 	deny(actor, intent, store.ErrAuthority)
+	exerciseStoreAdmissionIntegrity(t, ctx, admin, run)
 	t.Log("Store draft creation, lock-observed concurrent replay, actor ownership, shared/private catalogue scope, Store SKU uniqueness and same-item offers passed")
 }
