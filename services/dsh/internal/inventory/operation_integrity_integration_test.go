@@ -97,4 +97,5 @@ func exerciseOperationIntegrity(t *testing.T, ctx context.Context, admin, run *p
 		t.Fatalf("invalid operation persisted: %d", n)
 	}
 	t.Log("native operation closure, immutable history, revision binding, over-arrival rejection and atomic rollback passed")
+	exerciseMeasureIntegrity(t, ctx, run)
 }

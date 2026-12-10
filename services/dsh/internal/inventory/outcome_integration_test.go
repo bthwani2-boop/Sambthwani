@@ -4,6 +4,7 @@ package inventory
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -128,7 +129,15 @@ func exerciseOutcomeReadback(t *testing.T, ctx context.Context, admin, run, othe
 	reader := integrationConnection(t, ctx, "DSH_TEST_DSN", "outcome-fresh")
 	checkRecordedOutcomes(t, ctx, reader)
 	// A pending result under a real native transaction is not visible or
-	// definitive. Use the existing outcome writer and a synthetic rejection.
+	// definitive. Use a real empty stock identity and a canonical rejected intent.
+	location, stock := fixtureID(815), fixtureID(816)
+	fixtureAdmission(t, ctx, run, operationRef{s, fixtureID(817), a}, locationIntent{location})
+	fixtureAdmission(t, ctx, run, operationRef{s, fixtureID(818), a}, openStockIntent{StockID: stock, ItemID: item, LocationID: location})
+	payload, e := json.Marshal(reservationIntent{Demand: NormalizedDemand{
+		Lines:  []StockLine{{LineID: "pending", StockID: stock, Unit: "mg", Quanta: 1}},
+		Totals: []StockTotal{{StockID: stock, Unit: "mg", Quanta: 1}},
+	}, Policies: []policyReference{{StockID: stock, Version: 1}}})
+	must(e)
 	pending := fixtureID(814)
 	ref := operationRef{s, pending, a}
 	tx, prior, e := beginOperation(ctx, run, ref, "reserve", false)
@@ -137,7 +146,7 @@ func exerciseOutcomeReadback(t *testing.T, ctx context.Context, admin, run, othe
 	if prior != nil {
 		t.Fatal("pending fixture already recorded")
 	}
-	must(recordOutcome(ctx, tx, ref, "reserve", []byte("{}"), reject("insufficient_stock"), nil, nil))
+	must(recordOutcome(ctx, tx, ref, "reserve", payload, reject("insufficient_stock"), nil, nil))
 	out, e := readOutcome(ctx, other, operationRef{s, pending, a})
 	if !errors.Is(e, errOutcomeUnavailable) || out != (operationOutcome{}) {
 		t.Fatalf("uncommitted outcome %#v %v", out, e)

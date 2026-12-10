@@ -84,5 +84,6 @@ func TestRecoveredOutcomes(t *testing.T) {
 	if e = run.QueryRow(ctx, "SELECT count(*) FROM dsh.inventory_unit WHERE store_id=$1 AND item_id=$2 AND unit='g' AND numerator=1000 AND denominator=1", fixtureID(700), fixtureID(901)).Scan(&n); e != nil || n != 1 {
 		t.Fatalf("restored measure projection %d %v", n, e)
 	}
+	exerciseMeasureIntegrity(t, ctx, run)
 	t.Log("restored outcomes, balances, price, restricted history, exact retry, new movement and identity admission passed")
 }

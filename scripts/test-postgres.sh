@@ -219,6 +219,32 @@ SQL
     --restrict-key=SambthwaniTestRestore > "$tmp/upgrade-after.sql"
   diff -u "$tmp/upgrade-before.sql" "$tmp/upgrade-after.sql"
   echo 'dsh: identity upgrade preserved legacy and attributed identities and refused inconsistent admission'
+  # A prior schema accepts malformed definitive reservation intent even
+  # though its outcome has no effects. Refuse it without rewriting history.
+  local measure_db=sambthwani_measure_mismatch
+  d exec "$name" createdb -U postgres -T "$db" "$measure_db"
+  d exec "$name" psql -X -U postgres -d "$measure_db" -q -v ON_ERROR_STOP=1 \
+    -c "INSERT INTO dsh.inventory_operation(store_id,id,actor_person_id,kind,intent,outcome,reason)
+        SELECT store_id,'00000000-0000-0000-0000-000000000013',actor_person_id,'reserve',
+               jsonb_set(intent,'{Policies,0,Version}','2'),'rejected','insufficient_stock'
+        FROM dsh.inventory_operation WHERE id='00000000-0000-0000-0000-000000000007'"
+  d exec "$name" pg_dump -U postgres -d "$measure_db" --schema=dsh --inserts \
+    --restrict-key=SambthwaniTestRestore > "$tmp/measure-before.sql"
+  if d exec -i "$name" psql -X -U postgres -d "$measure_db" -q -v ON_ERROR_STOP=1 \
+    < services/dsh/migrations/0011_inventory_measure_integrity.sql > "$tmp/upgrade-measure-denial.log" 2>&1; then
+    echo 'inconsistent historical measure was accepted' >&2
+    return 1
+  fi
+  grep -F 'invalid canonical reservation measure or effects' "$tmp/upgrade-measure-denial.log"
+  d exec "$name" pg_dump -U postgres -d "$measure_db" --schema=dsh --inserts \
+    --restrict-key=SambthwaniTestRestore > "$tmp/measure-after.sql"
+  diff -u "$tmp/measure-before.sql" "$tmp/measure-after.sql"
+  d exec -i "$name" psql -X -U postgres -d "$db" -q -v ON_ERROR_STOP=1 \
+    < services/dsh/migrations/0011_inventory_measure_integrity.sql
+  d exec "$name" pg_dump -U postgres -d "$db" --schema=dsh --data-only --inserts \
+    --restrict-key=SambthwaniTestRestore > "$tmp/upgrade-after.sql"
+  diff -u "$tmp/upgrade-before.sql" "$tmp/upgrade-after.sql"
+  echo 'dsh: canonical measure upgrade preserved history and refused inconsistent definitive intent'
 }
 
 start_db "$source_db"
