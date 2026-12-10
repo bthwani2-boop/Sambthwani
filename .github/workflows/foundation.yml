@@ -40,9 +40,21 @@ jobs:
         run: test -z "$(gofmt -l .)"
       - run: go mod download
       - run: go mod verify
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
       - run: go vet -tags integration,recovery ./...
       - run: go test -count=1 ./...
       - name: PostgreSQL integration and independent restore
         working-directory: .
         shell: bash
         run: bash scripts/test-postgres.sh ${{ matrix.service }}
+
+  dependency-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: low

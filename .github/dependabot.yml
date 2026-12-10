@@ -1,0 +1,17 @@
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directories:
+      - /services/dsh
+      - /services/wlt
+    schedule:
+      interval: weekly
+    groups:
+      shared-dependency:
+        patterns:
+          - "*"
+        group-by: dependency-name
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
