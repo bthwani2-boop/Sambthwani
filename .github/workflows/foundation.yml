@@ -74,28 +74,24 @@ jobs:
             full) ;;
             docs-only)
               echo "::notice::Runtime tests not applicable: only existing documentation changed."
-              echo "Runtime tests NOT_APPLICABLE: unchanged runtime inputs; no test execution claimed." >> "$GITHUB_STEP_SUMMARY"
+              echo "Runtime tests NOT_APPLICABLE: unchanged runtime inputs; dependency integrity and current vulnerability checks still execute." >> "$GITHUB_STEP_SUMMARY"
               ;;
             *) exit 1 ;;
           esac
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.documentation.outputs.runtime == 'full'
         with:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: needs.documentation.outputs.runtime == 'full'
         with:
           go-version-file: services/${{ matrix.service }}/go.mod
           cache: false
       - name: Check formatting
         if: needs.documentation.outputs.runtime == 'full'
         run: test -z "$(gofmt -l .)"
-      - if: needs.documentation.outputs.runtime == 'full'
-        run: go mod download
-      - if: needs.documentation.outputs.runtime == 'full'
-        run: go mod verify
-      - if: needs.documentation.outputs.runtime == 'full'
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
+      # Vulnerability data changes independently of the source tree.
+      - run: go mod download
+      - run: go mod verify
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
       - if: needs.documentation.outputs.runtime == 'full'
         run: go vet -tags integration,recovery ./...
       - name: Go unit tests and coverage
