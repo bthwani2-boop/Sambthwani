@@ -1,0 +1,14 @@
+# Local secrets and generated dependencies
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+node_modules/
+vendor/
+coverage/
+dist/
+build/
+*.log
+.DS_Store
+Thumbs.db
