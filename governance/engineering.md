@@ -12,6 +12,8 @@ Use specifications and native tools proportionate to the work. Compare candidate
 
 For each scope determine mandatory acceptance criteria and verify actual behavior on the candidate: architecture, contracts, consumers, data integrity, authorization and isolation, rights, finance, concurrency, rejection, failure, recovery, performance and applicable user journeys. Use native tests and actual runtime/device interactions where required. Review failures and their cause; do not weaken checks or accept cached/stale evidence. Protect tests from unjustified changes. No PASS for unrun or blocked criteria.
 
+During development, execute the affected native checks and review significant completed changes; do not repeat remote analysis on every local edit. At delivery, evaluate the complete candidate and its consumers. Native CI may avoid runtime execution only when unchanged runtime inputs establish non-applicability; ambiguous changes, executable inputs and changes to controls require full applicable verification. Record non-applicability separately from test success, and reuse evidence only after verifying its inputs and scope. Cancel superseded PR runs without cancelling trunk verification. Use SonarQube CLI and CodeRabbit CLI when their targeted analysis or local review adds evidence, rather than repeating equivalent remote analysis or review without cause.
+
 Record actual command/check evidence, candidate SHA, environment and relevant limitations on the owning issue. CI/build success alone is not operational acceptance. Separate implementation, delivery, engineering, runtime and production acceptance; reopen if evidence is invalidated.
 
 ## Delivery
