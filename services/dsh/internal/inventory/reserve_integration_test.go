@@ -310,4 +310,5 @@ func TestPostgresReserve(t *testing.T) {
 	t.Log("local Store ownership change denies prior actor replay and preserves effects")
 	exerciseLifecycle(t, ctx, admin, run, other)
 	exerciseCatalogue(t, ctx, admin, run, other)
+	exerciseCatalogueCommands(t, ctx, admin, run, other)
 }

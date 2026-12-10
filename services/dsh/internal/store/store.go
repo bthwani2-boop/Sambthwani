@@ -38,6 +38,16 @@ func rollback(tx pgx.Tx) {
 // BeginOwner is the common current local Store ownership boundary. The
 // caller must obtain actor from verified Identity, not client-supplied data.
 func BeginOwner(ctx context.Context, conn *pgx.Conn, id, actor string) (pgx.Tx, error) {
+	return beginOwner(ctx, conn, id, actor, false)
+}
+
+// BeginExclusiveOwner serializes catalogue mutations in one Store without
+// upgrading a shared lock. Inventory uses the same authority check.
+func BeginExclusiveOwner(ctx context.Context, conn *pgx.Conn, id, actor string) (pgx.Tx, error) {
+	return beginOwner(ctx, conn, id, actor, true)
+}
+
+func beginOwner(ctx context.Context, conn *pgx.Conn, id, actor string, exclusive bool) (pgx.Tx, error) {
 	if !ValidID(id) || !ValidID(actor) {
 		return nil, ErrInput
 	}
@@ -46,7 +56,11 @@ func BeginOwner(ctx context.Context, conn *pgx.Conn, id, actor string) (pgx.Tx, 
 		return nil, err
 	}
 	var owner string
-	err = tx.QueryRow(ctx, "SELECT owner_person_id::text FROM dsh.store WHERE id=$1 FOR SHARE", id).Scan(&owner)
+	query := "SELECT owner_person_id::text FROM dsh.store WHERE id=$1 FOR SHARE"
+	if exclusive {
+		query = "SELECT owner_person_id::text FROM dsh.store WHERE id=$1 FOR NO KEY UPDATE"
+	}
+	err = tx.QueryRow(ctx, query, id).Scan(&owner)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && owner != actor) {
 		err = ErrAuthority
 	}
