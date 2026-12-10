@@ -247,6 +247,52 @@ SQL
     --restrict-key=SambthwaniTestRestore > "$tmp/upgrade-after.sql"
   diff -u "$tmp/upgrade-before.sql" "$tmp/upgrade-after.sql"
   echo 'dsh: canonical measure upgrade preserved history and refused inconsistent definitive intent'
+  # Preserve historical attributed and unrecorded Store identities; refuse
+  # a formerly permitted invalid name without modifying the old database.
+  d exec -i "$name" psql -X -U postgres -d "$db" -q -v ON_ERROR_STOP=1 <<'SQL'
+INSERT INTO dsh.store(id,owner_person_id,relation,display_name,creation_operation_id,creation_actor_id,creation_relation)
+VALUES('00000000-0000-0000-0000-000000000014','00000000-0000-0000-0000-000000000016','MARKETPLACE','Historical Store',
+       '00000000-0000-0000-0000-000000000017','00000000-0000-0000-0000-000000000015','MARKETPLACE');
+GRANT INSERT ON dsh.store TO dsh_runtime;
+SQL
+  local store_db=sambthwani_store_mismatch
+  d exec "$name" createdb -U postgres -T "$db" "$store_db"
+  d exec "$name" psql -X -U postgres -d "$store_db" -q -v ON_ERROR_STOP=1 \
+    -c "UPDATE dsh.store SET display_name=U&'\00A0draft' WHERE id='00000000-0000-0000-0000-000000000014'"
+  d exec "$name" pg_dump -U postgres -d "$store_db" --schema=dsh --inserts \
+    --restrict-key=SambthwaniTestRestore > "$tmp/store-before.sql"
+  if d exec -i "$name" psql -X -U postgres -d "$store_db" -q -v ON_ERROR_STOP=1 \
+    < services/dsh/migrations/0012_store_admission_integrity.sql > "$tmp/upgrade-store-denial.log" 2>&1; then
+    echo 'invalid historical Store admission was accepted' >&2
+    return 1
+  fi
+  grep -F 'store_draft_creation_check' "$tmp/upgrade-store-denial.log"
+  d exec "$name" pg_dump -U postgres -d "$store_db" --schema=dsh --inserts \
+    --restrict-key=SambthwaniTestRestore > "$tmp/store-after.sql"
+  diff -u "$tmp/store-before.sql" "$tmp/store-after.sql"
+  d exec "$name" pg_dump -U postgres -d "$db" --schema=dsh --data-only --inserts \
+    --restrict-key=SambthwaniTestRestore > "$tmp/upgrade-before.sql"
+  d exec -i "$name" psql -X -U postgres -d "$db" -q -v ON_ERROR_STOP=1 \
+    < services/dsh/migrations/0012_store_admission_integrity.sql
+  d exec "$name" pg_dump -U postgres -d "$db" --schema=dsh --data-only --inserts \
+    --restrict-key=SambthwaniTestRestore > "$tmp/upgrade-after.sql"
+  diff -u "$tmp/upgrade-before.sql" "$tmp/upgrade-after.sql"
+  if d exec "$name" psql -X -U postgres -d "$db" -q -v ON_ERROR_STOP=1 \
+    -c "SET ROLE dsh_runtime; INSERT INTO dsh.store(id,owner_person_id,relation) VALUES('00000000-0000-0000-0000-000000000018','00000000-0000-0000-0000-000000000015','DIRECT')" > "$tmp/upgrade-store-legacy-grant.log" 2>&1; then
+    echo 'legacy Store grant bypassed native admission' >&2
+    return 1
+  fi
+  grep -F 'Store requires owner admission' "$tmp/upgrade-store-legacy-grant.log"
+  d exec "$name" psql -X -U postgres -d "$db" -q -v ON_ERROR_STOP=1 \
+    -c 'GRANT EXECUTE ON FUNCTION dsh.create_store_draft(uuid,uuid,uuid,text,text) TO dsh_runtime; REVOKE INSERT ON dsh.store FROM dsh_runtime'
+  [[ "$(d exec "$name" psql -X -U postgres -d "$db" -Atqc \
+    "SET ROLE dsh_runtime; SELECT dsh.create_store_draft('00000000-0000-0000-0000-000000000014','00000000-0000-0000-0000-000000000015','00000000-0000-0000-0000-000000000017','Historical Store','MARKETPLACE')")" == 'authority' ]]
+  [[ "$(d exec "$name" psql -X -U postgres -d "$db" -Atqc \
+    "SET ROLE dsh_runtime; SELECT dsh.create_store_draft('00000000-0000-0000-0000-000000000018','00000000-0000-0000-0000-000000000015','00000000-0000-0000-0000-000000000019','New draft','DIRECT')")" == 'created' ]]
+  [[ "$(d exec "$name" psql -X -U postgres -d "$db" -Atqc \
+    "SET ROLE dsh_runtime; SELECT dsh.create_store_draft('00000000-0000-0000-0000-000000000018','00000000-0000-0000-0000-000000000015','00000000-0000-0000-0000-000000000019','New draft','DIRECT')")" == 'replayed' ]]
+  echo 'dsh: Store upgrade preserved original identities, denied legacy bypass and verified native admission and replay'
+
 }
 
 start_db "$source_db"
@@ -256,7 +302,8 @@ if [[ "$service" == dsh ]]; then
   sql "$source_db" -q <<'SQL'
 GRANT USAGE ON SCHEMA dsh TO dsh_runtime;
 GRANT SELECT ON ALL TABLES IN SCHEMA dsh TO dsh_runtime;
-GRANT INSERT ON dsh.store,dsh.product,dsh.variant,dsh.offer,dsh.catalogue_operation,dsh.offer_price,
+GRANT EXECUTE ON FUNCTION dsh.create_store_draft(uuid,uuid,uuid,text,text) TO dsh_runtime;
+GRANT INSERT ON dsh.product,dsh.variant,dsh.offer,dsh.catalogue_operation,dsh.offer_price,
     dsh.inventory_operation,
     dsh.stock_effect,dsh.stock_transfer,dsh.stock_transfer_arrival TO dsh_runtime;
 GRANT UPDATE(id) ON dsh.store,dsh.inventory_item TO dsh_runtime;

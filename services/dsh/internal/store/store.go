@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -24,10 +23,6 @@ var (
 var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 func ValidID(s string) bool { return uuid.MatchString(s) }
-
-func validName(s string) bool {
-	return len(s) > 0 && len(s) <= 256 && utf8.ValidString(s) && strings.TrimSpace(s) == s && strings.IndexFunc(s, unicode.IsControl) < 0
-}
 
 func rollback(tx pgx.Tx) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -80,7 +75,8 @@ type DraftIntent struct {
 // No role verifier or external API is admitted yet. The created identity
 // has no publication, opening hours, stock, agreement or sale capability.
 func CreateDraft(ctx context.Context, conn *pgx.Conn, verifiedMerchant string, i DraftIntent) (string, error) {
-	if !ValidID(verifiedMerchant) || !ValidID(i.StoreID) || !ValidID(i.OperationID) || !validName(i.Name) || (i.Relation != "DIRECT" && i.Relation != "MARKETPLACE") {
+	if !ValidID(verifiedMerchant) || !ValidID(i.StoreID) || !ValidID(i.OperationID) ||
+		!utf8.ValidString(i.Name) || strings.IndexByte(i.Name, 0) >= 0 {
 		return "", ErrInput
 	}
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
@@ -88,33 +84,27 @@ func CreateDraft(ctx context.Context, conn *pgx.Conn, verifiedMerchant string, i
 		return "", err
 	}
 	defer rollback(tx)
-	tag, err := tx.Exec(ctx, `INSERT INTO dsh.store(id,owner_person_id,relation,display_name,creation_operation_id,creation_actor_id,creation_relation)
-		VALUES($1,$2,$3,$4,$5,$2,$3) ON CONFLICT DO NOTHING`, i.StoreID, verifiedMerchant, i.Relation, i.Name, i.OperationID)
+	var outcome string
+	err = tx.QueryRow(ctx, "SELECT dsh.create_store_draft($1,$2,$3,$4,$5)",
+		i.StoreID, verifiedMerchant, i.OperationID, i.Name, i.Relation).Scan(&outcome)
 	if err != nil {
 		return "", err
 	}
-	if tag.RowsAffected() == 0 {
-		// Lookup only by this actor's original identity; unrelated Store
-		// IDs disclose no row or owner details. No second effect on replay.
-		var id, owner, name, relation string
-		err = tx.QueryRow(ctx, `SELECT id::text,owner_person_id::text,display_name,creation_relation
-			FROM dsh.store WHERE creation_actor_id=$1 AND creation_operation_id=$2 FOR SHARE`, verifiedMerchant, i.OperationID).Scan(&id, &owner, &name, &relation)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "", ErrConflict
+	switch outcome {
+	case "invalid":
+		return "", ErrInput
+	case "conflict":
+		return "", ErrConflict
+	case "authority":
+		return "", ErrAuthority
+	case "replayed":
+		return i.StoreID, nil
+	case "created":
+		if err = tx.Commit(ctx); err != nil {
+			return "", fmt.Errorf("%w: %w", ErrOutcomeUnknown, err)
 		}
-		if err != nil {
-			return "", err
-		}
-		if owner != verifiedMerchant {
-			return "", ErrAuthority
-		}
-		if id != i.StoreID || name != i.Name || relation != i.Relation {
-			return "", ErrConflict
-		}
-		return id, nil
+		return i.StoreID, nil
+	default:
+		return "", errors.New("invalid native Store admission result")
 	}
-	if err = tx.Commit(ctx); err != nil {
-		return "", fmt.Errorf("%w: %w", ErrOutcomeUnknown, err)
-	}
-	return i.StoreID, nil
 }
