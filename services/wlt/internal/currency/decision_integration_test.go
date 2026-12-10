@@ -91,7 +91,18 @@ func TestCurrencyDecisions(t *testing.T) {
 	count("SELECT count(*) FROM wlt.currency_proposal", 0)
 	want(1, 1000, false)
 	want(2, 500, false)
-	want(3, 2000, true)
+	want(3, 2000, false)
+	count("SELECT count(*) FROM wlt.currency_policy WHERE currency_id=$1 AND version=3 AND admitted AND proposal_id IS NULL", 1, id)
+	wantErr := func(ref Reference, expected error) {
+		t.Helper()
+		got, err := Resolve(ctx, read, ref)
+		if got != (Admission{}) || !errors.Is(err, expected) {
+			t.Fatalf("resolution %#v %v, expected %v", got, err, expected)
+		}
+	}
+	wantErr(Reference{Code: "TST", PolicyID: id, Version: 0}, ErrInput)
+	wantErr(Reference{Code: "ZZZ", PolicyID: id, Version: 3}, ErrUnavailable)
+	wantErr(Reference{Code: "TST", PolicyID: id, Version: 4}, ErrUnavailable)
 	bad := p
 	bad.ExpectedVersion = 2
 	deny(Propose(ctx, propose, a, bad), ErrStale)
@@ -111,7 +122,8 @@ func TestCurrencyDecisions(t *testing.T) {
 	changed := r
 	changed.Approved = false
 	deny(ReviewProposal(ctx, review, b, changed), ErrConflict)
-	want(3, 2000, true)
+	want(3, 2000, false)
+	wantErr(Reference{Code: "TST", PolicyID: id, Version: 4}, ErrUnavailable)
 	_, e = Activate(ctx, activate, a, p.ID)
 	deny(e, ErrAuthority)
 	ref, e := Activate(ctx, activate, c, p.ID)
@@ -163,6 +175,16 @@ func TestCurrencyDecisions(t *testing.T) {
 	}
 	must(ReviewProposal(ctx, review, b, Review{ID: "00000000-0000-0000-0000-000000000016", ProposalID: ps[0].ID, Approved: true, Evidence: "first"}))
 	must(ReviewProposal(ctx, review, b, Review{ID: "00000000-0000-0000-0000-000000000017", ProposalID: ps[1].ID, Approved: true, Evidence: "second"}))
+	// An uncommitted approved successor cannot deactivate the current policy
+	// for another connection. Roll it back before the real activation race.
+	pending, e := activate.Begin(ctx)
+	must(e)
+	defer pending.Rollback(context.Background())
+	_, e = pending.Exec(ctx, "INSERT INTO wlt.currency_policy(currency_id,version,max_minor,admitted,decision_reference,recorded_by,proposal_id,proposed_by) SELECT currency_id,version,max_minor,admitted,decision_reference,$2,id,proposed_by FROM wlt.currency_proposal WHERE id=$1", ps[0].ID, c)
+	must(e)
+	want(4, 1500, true)
+	wantErr(Reference{Code: "TST", PolicyID: id, Version: 5}, ErrUnavailable)
+	must(pending.Rollback(ctx))
 	observer := connect("WLT_TEST_ADMIN_DSN")
 	var pid1, pid2 int32
 	must(activate.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pid1))
@@ -234,5 +256,10 @@ func TestCurrencyDecisions(t *testing.T) {
 		t.Fatal(newPolicy)
 	}
 	count("SELECT count(*) FROM wlt.currency_policy WHERE currency_id=$1 AND previous_version IS NULL AND proposal_id=$2", 1, freshID, first.ID)
-	t.Log("populated migration history, proposal/review/activation, replay, self-approval denial, rejected review, provenance and immutability, concurrent activation passed")
+	must(read.Close(ctx))
+	interrupted, e := Resolve(ctx, read, newRef)
+	if e == nil || interrupted != (Admission{}) || errors.Is(e, ErrUnavailable) {
+		t.Fatalf("interrupted resolution %#v %v", interrupted, e)
+	}
+	t.Log("legacy history excluded from current admission, proposal/review/activation, replay, self-approval denial, rejected review, provenance and immutability, visibility, concurrent activation and interrupted resolution passed")
 }

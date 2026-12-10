@@ -37,8 +37,8 @@ type Admission struct {
 }
 
 // Resolve reads one native statement snapshot. A historical version keeps
-// its unit definition and limit, but only the latest admitted version is
-// currently applicable. A missing/mismatched reference is unavailable,
+// its unit definition and limit, but only the latest approved and activated version is
+// currently applicable when its terms permit use. Legacy history without activation provenance is never applicable. A missing/mismatched reference is unavailable,
 // not an invented denial snapshot. Database errors remain unresolved.
 // The future protected entry point must authorize callers and authenticate
 // the transport; this function is internal and uses the WLT read role.
@@ -48,7 +48,7 @@ func Resolve(ctx context.Context, conn *pgx.Conn, ref Reference) (Admission, err
 	}
 	result := Admission{Reference: ref}
 	err := conn.QueryRow(ctx, `SELECT c.atomic_scale,p.max_minor,
-		p.admitted AND NOT EXISTS (
+		p.proposal_id IS NOT NULL AND p.admitted AND NOT EXISTS (
 			SELECT 1 FROM wlt.currency_policy newer
 			WHERE newer.currency_id=p.currency_id AND newer.version>p.version
 		)

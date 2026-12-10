@@ -56,18 +56,24 @@ func TestPostgresCurrencyPolicy(t *testing.T) {
 	id := "00000000-0000-0000-0000-000000000001"
 	actor := "00000000-0000-0000-0000-000000000002"
 	ref := Reference{Code: "TST", PolicyID: id, Version: 1}
-	wantErr := func(r Reference, want error) {
+	// This stage only exercises the historical schema and prepares upgrade
+	// fixtures. The current owner resolver requires migration 0002.
+	readHistory := func(r Reference) (Admission, error) {
+		got := Admission{Reference: r}
+		err := read.QueryRow(ctx, "SELECT c.atomic_scale,p.max_minor,p.admitted FROM wlt.currency c JOIN wlt.currency_policy p ON p.currency_id=c.id WHERE c.id=$1 AND c.code=$2 AND p.version=$3", r.PolicyID, r.Code, r.Version).Scan(&got.Scale, &got.MaxMinor, &got.Admitted)
+		return got, err
+	}
+	missing := func(r Reference) {
 		t.Helper()
-		got, err := Resolve(ctx, read, r)
-		if got != (Admission{}) || !errors.Is(err, want) {
-			t.Fatalf("got %#v %v want %v", got, err, want)
+		if _, err := readHistory(r); !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatalf("expected missing legacy record, got %v", err)
 		}
 	}
-	want := func(r Reference, scale int16, limit int64, admitted bool) {
+	want := func(r Reference, scale int16, limit int64, recordedAdmission bool) {
 		t.Helper()
-		got, err := Resolve(ctx, read, r)
-		if err != nil || got != (Admission{Reference: r, Scale: scale, MaxMinor: limit, Admitted: admitted}) {
-			t.Fatalf("got %#v %v", got, err)
+		got, err := readHistory(r)
+		if err != nil || got != (Admission{Reference: r, Scale: scale, MaxMinor: limit, Admitted: recordedAdmission}) {
+			t.Fatalf("legacy history %#v %v", got, err)
 		}
 	}
 	exec := func(sql string, args ...any) {
@@ -84,13 +90,10 @@ func TestPostgresCurrencyPolicy(t *testing.T) {
 			t.Fatalf("SQLSTATE %s got %v", state, err)
 		}
 	}
-	wantErr(ref, ErrUnavailable)
-	bad := ref
-	bad.Version = 0
-	wantErr(bad, ErrInput)
+	missing(ref)
 	// Synthetic owner fixtures only; no actual currency decision or activation.
 	exec("INSERT INTO wlt.currency(id,code,atomic_scale) VALUES($1,'TST',2)", id)
-	wantErr(ref, ErrUnavailable)
+	missing(ref)
 	const insert = "INSERT INTO wlt.currency_policy(currency_id,version,max_minor,admitted,decision_reference,recorded_by) VALUES($1,$2,$3,$4,$5,$6)"
 	deny(admin, "23503", insert, id, 2, 1000, true, "fixture-gap", actor)
 	deny(admin, "23514", insert, id, 1, 0, true, "fixture-invalid", actor)
@@ -98,12 +101,12 @@ func TestPostgresCurrencyPolicy(t *testing.T) {
 	deny(admin, "23505", "INSERT INTO wlt.currency(id,code,atomic_scale) VALUES('00000000-0000-0000-0000-000000000003','TST',2)")
 	exec(insert, id, 1, 1000, true, "fixture-1", actor)
 	want(ref, 2, 1000, true)
-	bad = ref
+	bad := ref
 	bad.Code = "ZZZ"
-	wantErr(bad, ErrUnavailable)
+	missing(bad)
 	bad = ref
 	bad.Version = 2
-	wantErr(bad, ErrUnavailable)
+	missing(bad)
 	deny(read, "42501", insert, id, 2, 1000, true, "unauthorized", actor)
 	deny(read, "42501", "UPDATE wlt.currency SET atomic_scale=0")
 	deny(read, "42501", "UPDATE wlt.currency_policy SET max_minor=1")
@@ -120,16 +123,16 @@ func TestPostgresCurrencyPolicy(t *testing.T) {
 	second := ref
 	second.Version = 2
 	want(ref, 2, 1000, true)
-	wantErr(second, ErrUnavailable)
+	missing(second)
 	if err = tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	want(ref, 2, 1000, false)
+	want(ref, 2, 1000, true)
 	want(second, 2, 500, false)
 	exec(insert, id, 3, 2000, true, "fixture-3", actor)
 	third := ref
 	third.Version = 3
-	want(ref, 2, 1000, false)
+	want(ref, 2, 1000, true)
 	want(second, 2, 500, false)
 	want(third, 2, 2000, true)
 	deny(admin, "23505", insert, id, 3, 1000, true, "fixture-conflict", actor)
@@ -137,12 +140,10 @@ func TestPostgresCurrencyPolicy(t *testing.T) {
 	if err = admin.QueryRow(ctx, "SELECT count(*) FROM wlt.currency_policy WHERE currency_id=$1", id).Scan(&count); err != nil || count != 3 {
 		t.Fatalf("history count %d %v", count, err)
 	}
-	if err = read.Close(ctx); err != nil {
-		t.Fatal(err)
-	}
+	// Fail closed if the current resolver is used on the incomplete schema.
 	got, err := Resolve(ctx, read, third)
-	if err == nil || got != (Admission{}) || errors.Is(err, ErrUnavailable) {
-		t.Fatalf("interrupted resolution %#v %v", got, err)
+	if err == nil || got != (Admission{}) {
+		t.Fatalf("pre-decision-schema resolution %#v %v", got, err)
 	}
-	t.Log("empty migration, version chain, invalid/unknown reference, current and historical applicability, read-only privileges, transaction visibility and interrupted resolution passed")
+	t.Log("legacy migration, version chain, immutable upgrade fixture terms, read-only privileges and transaction visibility passed")
 }
