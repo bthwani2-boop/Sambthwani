@@ -43,11 +43,47 @@ jobs:
       - run: go mod verify
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
       - run: go vet -tags integration,recovery ./...
-      - run: go test -count=1 ./...
+      - name: Go unit tests and coverage
+        run: |
+          mkdir -p coverage
+          go test -count=1 -covermode=atomic -coverpkg=./... -coverprofile=coverage/unit.out ./...
       - name: PostgreSQL integration and independent restore
         working-directory: .
         shell: bash
         run: bash scripts/test-postgres.sh ${{ matrix.service }}
+
+      - name: Upload Go coverage
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-${{ matrix.service }}
+          path: services/${{ matrix.service }}/coverage/*.out
+          if-no-files-found: error
+          retention-days: 1
+
+  sonar:
+    name: SonarQube analysis
+    needs: go-services
+    # Fork and Dependabot PRs cannot receive the OIDC write permission.
+    if: github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-dsh
+          path: coverage/dsh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-wlt
+          path: coverage/wlt
+      - uses: SonarSource/sonarqube-auth-action@b372e2c2930aadfcc4f4399446da1e12772709ad # v1.2.0
+      - uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
 
   dependency-review:
     if: github.event_name == 'pull_request'
