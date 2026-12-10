@@ -4,11 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -38,7 +36,8 @@ type reservationResult struct {
 }
 
 type stockSnapshot struct {
-	onHand, reserved int64
+	onHand, reserved, revision, increment, limit, policyVersion int64
+	itemID, unit                                                string
 }
 
 type policyReference struct {
@@ -78,26 +77,11 @@ func reserve(ctx context.Context, conn *pgx.Conn, req reservationRequest) (reser
 	if err != nil {
 		return reservationResult{}, err
 	}
-	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	tx, err := beginOwner(ctx, conn, req.storeID, req.actorID)
 	if err != nil {
 		return reservationResult{}, err
 	}
-	defer func() {
-		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = tx.Rollback(cleanup)
-	}()
-
-	// The current owner row is locked until the operation finishes. This is
-	// local resource authority, not a substitute for Identity verification.
-	var owner string
-	err = tx.QueryRow(ctx, `SELECT owner_person_id::text FROM dsh.store WHERE id=$1 FOR SHARE`, req.storeID).Scan(&owner)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && owner != req.actorID) {
-		return reservationResult{}, errAuthority
-	}
-	if err != nil {
-		return reservationResult{}, err
-	}
+	defer rollback(tx)
 
 	policies := make(map[string]MeasurePolicy, len(ids))
 	snapshots := make(map[string]stockSnapshot, len(ids))
@@ -105,21 +89,13 @@ func reserve(ctx context.Context, conn *pgx.Conn, req reservationRequest) (reser
 	// Acquire physical stock locks in canonical ID order, then read item
 	// measures. No policy mutation path is admitted in this increment.
 	for _, id := range ids {
-		var itemID string
-		var p MeasurePolicy
-		var s stockSnapshot
-		var version int64
-		err = tx.QueryRow(ctx, `SELECT s.item_id::text,s.on_hand,s.reserved,i.canonical_unit,i.increment,i.quantity_limit,i.policy_version
-			FROM dsh.stock s JOIN dsh.inventory_item i ON (i.store_id,i.id)=(s.store_id,s.item_id)
-			WHERE s.store_id=$1 AND s.id=$2 FOR UPDATE OF s FOR SHARE OF i`, req.storeID, id).Scan(&itemID, &s.onHand, &s.reserved, &p.CanonicalUnit, &p.Increment, &p.Limit, &version)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return reservationResult{}, errStockReference
+		s, e := lockStock(ctx, tx, req.storeID, id)
+		if e != nil {
+			return reservationResult{}, e
 		}
-		if err != nil {
-			return reservationResult{}, err
-		}
+		p := MeasurePolicy{CanonicalUnit: s.unit, Increment: s.increment, Limit: s.limit}
 		p.Units = map[string]Scale{p.CanonicalUnit: {Numerator: 1, Denominator: 1}}
-		rows, e := tx.Query(ctx, `SELECT unit,numerator,denominator FROM dsh.inventory_unit WHERE store_id=$1 AND item_id=$2`, req.storeID, itemID)
+		rows, e := tx.Query(ctx, `SELECT unit,numerator,denominator FROM dsh.inventory_unit WHERE store_id=$1 AND item_id=$2`, req.storeID, s.itemID)
 		if e != nil {
 			return reservationResult{}, e
 		}
@@ -138,7 +114,7 @@ func reserve(ctx context.Context, conn *pgx.Conn, req reservationRequest) (reser
 		}
 		policies[id] = p
 		snapshots[id] = s
-		intent.Policies = append(intent.Policies, policyReference{StockID: id, Version: version})
+		intent.Policies = append(intent.Policies, policyReference{StockID: id, Version: s.policyVersion})
 	}
 	intent.Demand, err = NormalizeDemand(req.lines, policies)
 	if err != nil {
@@ -159,40 +135,13 @@ func reserve(ctx context.Context, conn *pgx.Conn, req reservationRequest) (reser
 			break
 		}
 	}
-	var reason any
-	if result.Reason != "" {
-		reason = result.Reason
-	}
-	tag, err := tx.Exec(ctx, `INSERT INTO dsh.inventory_operation(store_id,id,actor_person_id,kind,intent,outcome,reason)
-		VALUES($1,$2,$3,'reserve',$4::jsonb,$5,$6) ON CONFLICT (store_id,id) DO NOTHING`, req.storeID, req.operationID, req.actorID, string(payload), result.Outcome, reason)
-	if err != nil {
-		return reservationResult{}, err
-	}
-	if tag.RowsAffected() == 0 {
-		// Under READ COMMITTED the unique constraint waits for a competing
-		// insertion. Read its definitive result in a fresh statement.
-		var same bool
-		err = tx.QueryRow(ctx, `SELECT actor_person_id=$3 AND kind='reserve' AND intent=$4::jsonb,outcome,coalesce(reason,'')
-			FROM dsh.inventory_operation WHERE store_id=$1 AND id=$2`, req.storeID, req.operationID, req.actorID, string(payload)).Scan(&same, &result.Outcome, &result.Reason)
-		if err != nil {
-			return reservationResult{}, err
-		}
-		if !same {
-			return reservationResult{}, errIntentConflict
-		}
-		return result, nil
+	result, fresh, err := recordOutcome(ctx, tx, req.storeID, req.operationID, req.actorID, "reserve", payload, result, nil, nil)
+	if err != nil || !fresh {
+		return result, err
 	}
 	if result.Outcome == "committed" {
 		for _, total := range intent.Demand.Totals {
-			tag, err = tx.Exec(ctx, `UPDATE dsh.stock SET reserved=reserved+$3 WHERE store_id=$1 AND id=$2 AND on_hand-reserved >= $3`, req.storeID, total.StockID, total.Quanta)
-			if err != nil {
-				return reservationResult{}, err
-			}
-			if tag.RowsAffected() != 1 {
-				return reservationResult{}, errors.New("locked stock invariant changed")
-			}
-			_, err = tx.Exec(ctx, `INSERT INTO dsh.stock_effect(store_id,operation_id,stock_id,on_hand_delta,reserved_delta) VALUES($1,$2,$3,0,$4)`, req.storeID, req.operationID, total.StockID, total.Quanta)
-			if err != nil {
+			if err = applyEffect(ctx, tx, req.storeID, req.operationID, "reserve", total.StockID, snapshots[total.StockID], 0, total.Quanta); err != nil {
 				return reservationResult{}, err
 			}
 		}
@@ -203,10 +152,5 @@ func reserve(ctx context.Context, conn *pgx.Conn, req reservationRequest) (reser
 			}
 		}
 	}
-	if err = tx.Commit(ctx); err != nil {
-		// A commit error is never a definitive business rejection; reconcile
-		// the original identity before another effect. No automatic retry.
-		return reservationResult{}, fmt.Errorf("%w: %w", errOutcomeUnknown, err)
-	}
-	return result, nil
+	return commitOperation(ctx, tx, result)
 }
