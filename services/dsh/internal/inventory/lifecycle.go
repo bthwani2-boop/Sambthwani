@@ -189,7 +189,6 @@ func transitionHold(ctx context.Context, conn *pgx.Conn, r holdRequest) (reserva
 					return reservationResult{}, err
 				}
 			}
-			_, err = tx.Exec(ctx, `UPDATE dsh.reservation SET stock_id=$4 WHERE store_id=$1 AND operation_id=$2 AND line_id=$3`, r.storeID, i.OperationID, i.LineID, i.Destination)
 		} else {
 			onHandDelta := int64(0)
 			if r.kind == "consume" {
@@ -198,10 +197,6 @@ func transitionHold(ctx context.Context, conn *pgx.Conn, r holdRequest) (reserva
 			if err = applyEffect(ctx, tx, r.storeID, r.operationID, r.kind, source, onHandDelta, -i.Units); err != nil {
 				return reservationResult{}, err
 			}
-			_, err = tx.Exec(ctx, `UPDATE dsh.reservation SET remaining_units=remaining_units-$4 WHERE store_id=$1 AND operation_id=$2 AND line_id=$3`, r.storeID, i.OperationID, i.LineID, i.Units)
-		}
-		if err != nil {
-			return reservationResult{}, err
 		}
 	}
 	return commitOperation(ctx, tx, result)

@@ -174,7 +174,7 @@ func TestPostgresReserve(t *testing.T) {
 	checkStock(b, 0)
 	checkCount("SELECT count(*) FROM dsh.inventory_operation WHERE kind='reserve' AND outcome='rejected'", 2)
 	checkCount("SELECT count(*) FROM dsh.reservation", 0)
-	sqlDenied(run, "23503", "INSERT INTO dsh.reservation(store_id,operation_id,line_id,stock_id,original_units,remaining_units) VALUES($1,$2,'rejected-effect',$3,1,1)", store, fixtureID(110), a)
+	sqlDenied(run, "42501", "INSERT INTO dsh.reservation(store_id,operation_id,line_id,stock_id,original_units,remaining_units) VALUES($1,$2,'rejected-effect',$3,1,1)", store, fixtureID(110), a)
 	sqlDenied(run, "23503", "INSERT INTO dsh.stock_effect(store_id,operation_id,stock_id,on_hand_delta,reserved_delta) VALUES($1,$2,$3,0,1)", store, fixtureID(110), a)
 
 	// Read a rejected outcome through a fresh connection after the count has
@@ -198,7 +198,7 @@ func TestPostgresReserve(t *testing.T) {
 	}
 	checkStock(a, 700)
 	checkStock(b, 200)
-	sqlDenied(run, "23514", "UPDATE dsh.reservation SET remaining_units=remaining_units-1 WHERE store_id=$1 AND operation_id=$2 AND line_id='first'", store, accepted.operationID)
+	sqlDenied(run, "42501", "UPDATE dsh.reservation SET remaining_units=remaining_units-1 WHERE store_id=$1 AND operation_id=$2 AND line_id='first'", store, accepted.operationID)
 	// A committed reservation identity cannot acquire an unmatched movement.
 	sqlDenied(run, "23514", "INSERT INTO dsh.stock_effect(store_id,operation_id,stock_id,operation_kind,on_hand_delta,reserved_delta) VALUES($1,$2,$3,'reserve',0,5)", store, accepted.operationID, c)
 	checkStock(c, 0)
@@ -349,6 +349,7 @@ func TestPostgresReserve(t *testing.T) {
 	exerciseAdmission(t, ctx, admin, run, other)
 	exerciseTransfer(t, ctx, admin, run, other)
 	exerciseOutcomeReadback(t, ctx, admin, run, other)
+	exerciseOperationIntegrity(t, ctx, admin, run)
 	// Check every Store and physical identity, not just selected fixtures.
 	checkCount(`SELECT count(*) FROM dsh.stock s WHERE
 		on_hand<>(SELECT coalesce(sum(on_hand_delta),0) FROM dsh.stock_effect e WHERE (e.store_id,e.stock_id)=(s.store_id,s.id))

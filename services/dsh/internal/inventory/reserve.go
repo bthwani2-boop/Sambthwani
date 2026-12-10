@@ -181,12 +181,6 @@ func reserve(ctx context.Context, conn *pgx.Conn, req reservationRequest) (reser
 				return reservationResult{}, err
 			}
 		}
-		for _, line := range intent.Demand.Lines {
-			_, err = tx.Exec(ctx, `INSERT INTO dsh.reservation(store_id,operation_id,line_id,stock_id,original_units,remaining_units) VALUES($1,$2,$3,$4,$5,$5)`, req.storeID, req.operationID, line.LineID, line.StockID, line.Quanta)
-			if err != nil {
-				return reservationResult{}, err
-			}
-		}
 	}
 	return commitOperation(ctx, tx, result)
 }

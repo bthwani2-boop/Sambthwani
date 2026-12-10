@@ -161,8 +161,8 @@ func exerciseLifecycle(t *testing.T, ctx context.Context, admin, run, other *pgx
 	// A committed receipt cannot own reservation rows, even if inserted
 	// directly by the trusted runtime role.
 	_, e = run.Exec(ctx, "INSERT INTO dsh.reservation(store_id,operation_id,line_id,stock_id,original_units,remaining_units) VALUES($1,$2,'wrong-kind',$3,1,1)", store, fixtureID(230), c)
-	if !errors.As(e, &pgErr) || pgErr.Code != "23503" {
-		t.Fatalf("wrong-kind reservation: %v", e)
+	if !errors.As(e, &pgErr) || pgErr.Code != "42501" {
+		t.Fatalf("direct reservation writer denial: %v", e)
 	}
 
 	type response struct {

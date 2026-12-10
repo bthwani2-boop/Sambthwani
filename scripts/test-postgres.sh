@@ -158,6 +158,31 @@ SQL
   fi
   grep -F 'stock counters change only through an attributed movement' "$tmp/legacy-grant-denial.log"
   echo 'dsh: populated upgrade preserved history and denied unattributed quantity and legacy direct writes'
+  # The previous schema permits a committed operation without a movement.
+  # Prove the new migration rejects it and preserves the historical rows.
+  d exec "$name" psql -X -U postgres -d "$db" -q -v ON_ERROR_STOP=1 \
+    -c "INSERT INTO dsh.inventory_operation(store_id,id,actor_person_id,kind,intent,outcome)
+        SELECT store_id,'00000000-0000-0000-0000-000000000008',actor_person_id,'receive',intent,'committed'
+        FROM dsh.inventory_operation WHERE id='00000000-0000-0000-0000-000000000006'"
+  if d exec -i "$name" psql -X -U postgres -d "$db" -q -v ON_ERROR_STOP=1 \
+    < services/dsh/migrations/0009_inventory_operation_integrity.sql > "$tmp/upgrade-operation-denial.log" 2>&1; then
+    echo 'incomplete historical operation was admitted' >&2
+    return 1
+  fi
+  grep -F 'inventory operation effects do not match recorded intent' "$tmp/upgrade-operation-denial.log"
+  [[ "$(d exec "$name" psql -X -U postgres -d "$db" -Atqc \
+    "SELECT count(*) FROM dsh.inventory_operation")" == '3' ]]
+  [[ "$(d exec "$name" psql -X -U postgres -d "$db" -Atqc \
+    "SELECT to_regprocedure('dsh.assert_inventory_operation(uuid,uuid)') IS NULL")" == 't' ]]
+  # Remove only the deliberate synthetic corruption in the pre-upgrade fixture.
+  d exec "$name" psql -X -U postgres -d "$db" -q -v ON_ERROR_STOP=1 \
+    -c "DELETE FROM dsh.inventory_operation WHERE id='00000000-0000-0000-0000-000000000008'"
+  d exec -i "$name" psql -X -U postgres -d "$db" -q -v ON_ERROR_STOP=1 \
+    < services/dsh/migrations/0009_inventory_operation_integrity.sql
+  d exec "$name" pg_dump -U postgres -d "$db" --schema=dsh --data-only --inserts \
+    --restrict-key=SambthwaniTestRestore > "$tmp/upgrade-after.sql"
+  diff -u "$tmp/upgrade-before.sql" "$tmp/upgrade-after.sql"
+  echo 'dsh: operation closure upgrade preserved history and refused incomplete historical effects'
 }
 
 start_db "$source_db"
@@ -169,11 +194,11 @@ GRANT USAGE ON SCHEMA dsh TO dsh_runtime;
 GRANT SELECT ON ALL TABLES IN SCHEMA dsh TO dsh_runtime;
 GRANT INSERT ON dsh.store,dsh.product,dsh.variant,dsh.offer,dsh.catalogue_operation,dsh.offer_price,
     dsh.inventory_item,dsh.inventory_unit,dsh.stock_location,dsh.inventory_operation,
-    dsh.reservation,dsh.stock_effect,dsh.stock_transfer,dsh.stock_transfer_arrival TO dsh_runtime;
+    dsh.stock_effect,dsh.stock_transfer,dsh.stock_transfer_arrival TO dsh_runtime;
 GRANT INSERT(store_id,id,item_id,location_id) ON dsh.stock TO dsh_runtime;
 GRANT UPDATE(id) ON dsh.store,dsh.inventory_item TO dsh_runtime;
 GRANT UPDATE(id) ON dsh.stock TO dsh_runtime;
-GRANT UPDATE(stock_id,remaining_units) ON dsh.reservation TO dsh_runtime;
+GRANT UPDATE(line_id) ON dsh.reservation TO dsh_runtime;
 SQL
   run_tests "$source_db" integration '^Test'
   upgrade_dsh "$source_db"
