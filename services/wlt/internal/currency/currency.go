@@ -1,5 +1,5 @@
 // Package currency resolves WLT's canonical currency definitions and
-// versioned applicability. It has no policy writer or financial ledger.
+// versioned applicability and policy decisions. It has no financial ledger.
 package currency
 
 import (
