@@ -24,17 +24,17 @@ func exerciseLifecycle(t *testing.T, ctx context.Context, admin, run, other *pgx
 		}
 	}
 	exec(admin, "INSERT INTO dsh.store(id,owner_person_id,relation) VALUES($1,$2,'DIRECT')", store, actor)
-	for _, id := range []string{item, wrongItem} {
-		exec(admin, "INSERT INTO dsh.inventory_item(store_id,id,canonical_unit,increment,quantity_limit) VALUES($1,$2,'mg',1,2000)", store, id)
+	for i, id := range []string{item, wrongItem} {
+		fixtureAdmission(t, ctx, run, operationRef{store, fixtureID(10000 + i), actor}, itemIntent{ItemID: id, CanonicalUnit: "mg", Increment: 1, Limit: 2000})
 	}
 	for i, id := range []string{a, b, c} {
 		loc := fixtureID(220 + i)
-		exec(admin, "INSERT INTO dsh.stock_location VALUES($1,$2)", store, loc)
+		fixtureAdmission(t, ctx, run, operationRef{store, fixtureID(10010 + 2*i), actor}, locationIntent{loc})
 		it := item
 		if i == 2 {
 			it = wrongItem
 		}
-		exec(admin, "INSERT INTO dsh.stock(store_id,id,item_id,location_id) VALUES($1,$2,$3,$4)", store, id, it, loc)
+		fixtureAdmission(t, ctx, run, operationRef{store, fixtureID(10011 + 2*i), actor}, openStockIntent{id, it, loc})
 	}
 	adjust := func(n int, kind, stock string, units, revision int64) adjustmentRequest {
 		return adjustmentRequest{storeID: store, actorID: actor, operationID: fixtureID(n), kind: kind, intent: adjustmentIntent{StockID: stock, Units: units, ExpectedRevision: revision, Evidence: fixtureID(n)}}

@@ -133,8 +133,8 @@ func exerciseCatalogue(t *testing.T, ctx context.Context, admin, run, other *pgx
 	exec(admin, "INSERT INTO dsh.product(id,display_name) VALUES($1,'Shared')", shared)
 	exec(admin, "INSERT INTO dsh.product(id,private_store_id,display_name) VALUES($1,$2,'Private')", private, a)
 	exec(admin, "INSERT INTO dsh.variant(id,product_id,scope_key,display_name) VALUES($1,$2,'shared','Regular'),($3,$2,'shared','Large'),($4,$5,$6,'Private variant')", sv, shared, sv2, pv, private, a)
-	for _, s := range []string{a, c} {
-		exec(admin, "INSERT INTO dsh.inventory_item(store_id,id,canonical_unit,increment,quantity_limit) VALUES($1,$2,'mg',1,1000)", s, item)
+	for _, s := range []struct{ id, owner string }{{a, actor}, {c, otherActor}} {
+		fixtureAdmission(t, ctx, run, operationRef{s.id, fixtureID(10000), s.owner}, itemIntent{ItemID: item, CanonicalUnit: "mg", Increment: 1, Limit: 1000})
 	}
 	const offerSQL = "INSERT INTO dsh.offer(store_id,id,variant_id,scope_key,sku,stock_mode,inventory_item_id) VALUES($1,$2,$3,$4,$5,$6,$7)"
 	exec(admin, offerSQL, a, fixtureID(340), sv, "shared", "SAME-SKU", "finite", item)

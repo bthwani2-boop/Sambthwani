@@ -14,6 +14,26 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+// Fixtures use the same admission boundary as real internal callers.
+func fixtureAdmission(t *testing.T, ctx context.Context, conn *pgx.Conn, r operationRef, intent any) {
+	t.Helper()
+	var got reservationResult
+	var err error
+	switch i := intent.(type) {
+	case itemIntent:
+		got, err = createItem(ctx, conn, r, i)
+	case locationIntent:
+		got, err = createLocation(ctx, conn, r, i)
+	case openStockIntent:
+		got, err = openStock(ctx, conn, r, i)
+	default:
+		t.Fatal("unknown fixture admission")
+	}
+	if err != nil || got != (reservationResult{Outcome: "committed"}) {
+		t.Fatalf("fixture admission %#v %v", got, err)
+	}
+}
+
 func exerciseAdmission(t *testing.T, ctx context.Context, admin, run, other *pgx.Conn) {
 	t.Helper()
 	s, b, a, actorB := fixtureID(600), fixtureID(601), fixtureID(602), fixtureID(603)
@@ -71,24 +91,17 @@ func exerciseAdmission(t *testing.T, ctx context.Context, admin, run, other *pgx
 		t.Fatalf("invalid name %v", e)
 	}
 	count("SELECT count(*) FROM dsh.inventory_operation WHERE store_id=$1 AND id=$2", 0, s, fixtureID(621))
-	// Revoke one existing synthetic grant to induce failure after the item
-	// and command insert. The outer transaction must leave neither row.
-	var role string
-	var hasInsert bool
-	if e = run.QueryRow(ctx, "SELECT current_user,has_table_privilege(current_user,'dsh.inventory_unit','INSERT')").Scan(&role, &hasInsert); e != nil || !hasInsert {
-		t.Fatal("expected isolated runtime unit INSERT grant")
-	}
-	roleSQL := pgx.Identifier{role}.Sanitize()
-	if _, e = admin.Exec(ctx, "REVOKE INSERT ON dsh.inventory_unit FROM "+roleSQL); e != nil {
+	// Inject a native constraint failure during projection, after the item insert.
+	// The command, item and all alternate units must roll back together.
+	if _, e = admin.Exec(ctx, "ALTER TABLE dsh.inventory_unit ADD CONSTRAINT test_admission_failure CHECK (unit <> 'g') NOT VALID"); e != nil {
 		t.Fatal(e)
 	}
 	_, e = createItem(ctx, run, req(627), i)
-	_, grantErr := admin.Exec(ctx, "GRANT INSERT ON dsh.inventory_unit TO "+roleSQL)
-	if grantErr != nil {
-		t.Fatal(grantErr)
+	if _, dropErr := admin.Exec(ctx, "ALTER TABLE dsh.inventory_unit DROP CONSTRAINT test_admission_failure"); dropErr != nil {
+		t.Fatal(dropErr)
 	}
 	var failure *pgconn.PgError
-	if !errors.As(e, &failure) || failure.Code != "42501" {
+	if !errors.As(e, &failure) || failure.Code != "23514" || failure.ConstraintName != "test_admission_failure" {
 		t.Fatalf("admission rollback error %v", e)
 	}
 	count("SELECT count(*) FROM dsh.inventory_operation WHERE store_id=$1 AND id=$2", 0, s, fixtureID(627))
@@ -122,7 +135,12 @@ func exerciseAdmission(t *testing.T, ctx context.Context, admin, run, other *pgx
 	count("SELECT count(*) FROM dsh.stock WHERE store_id=$1 AND id=$2 AND on_hand=0 AND reserved=0 AND revision=1", 1, s, stock)
 	count("SELECT count(*) FROM dsh.stock_effect WHERE store_id=$1", 0, s)
 	count("SELECT count(*) FROM dsh.inventory_unit WHERE store_id=$1 AND item_id=$2 AND unit='g' AND numerator=1000 AND denominator=1", 1, s, item)
-	// Runtime may open stock identity, never set opening quantities.
+	// No direct identity writes, even with valid values.
+	denySQL("42501", "INSERT INTO dsh.inventory_item(store_id,id,canonical_unit,increment,quantity_limit) VALUES($1,$2,'mg',1,100)", s, fixtureID(614))
+	denySQL("42501", "INSERT INTO dsh.inventory_unit(store_id,item_id,canonical_unit,unit,numerator,denominator) VALUES($1,$2,'mg','kg',1000000,1)", s, item)
+	denySQL("42501", "INSERT INTO dsh.stock_location(store_id,id) VALUES($1,$2)", s, fixtureID(614))
+	denySQL("42501", "INSERT INTO dsh.stock(store_id,id,item_id,location_id) VALUES($1,$2,$3,$4)", s, fixtureID(614), item, loc)
+	// Runtime may not set opening quantities either.
 	denySQL("42501", "INSERT INTO dsh.stock(store_id,id,item_id,location_id,on_hand) VALUES($1,$2,$3,$4,100)", s, fixtureID(614), item, loc)
 	denySQL("42501", "UPDATE dsh.inventory_unit SET numerator=2 WHERE store_id=$1", s)
 	duplicate := open

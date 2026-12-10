@@ -183,6 +183,42 @@ SQL
     --restrict-key=SambthwaniTestRestore > "$tmp/upgrade-after.sql"
   diff -u "$tmp/upgrade-before.sql" "$tmp/upgrade-after.sql"
   echo 'dsh: operation closure upgrade preserved history and refused incomplete historical effects'
+  # A separate disposable database models a previously inconsistent admission.
+  local bad_db=sambthwani_admission_mismatch
+  d exec "$name" createdb -U postgres -T "$db" "$bad_db"
+  d exec -i "$name" psql -X -U postgres -d "$bad_db" -q -v ON_ERROR_STOP=1 <<'SQL'
+INSERT INTO dsh.inventory_operation(store_id,id,actor_person_id,kind,intent,outcome)
+VALUES('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000008','00000000-0000-0000-0000-000000000002',
+'create_item','{"ItemID":"00000000-0000-0000-0000-000000000003","CanonicalUnit":"mg","Increment":10,"Limit":1000,"Units":{}}','committed');
+SQL
+  if d exec -i "$name" psql -X -U postgres -d "$bad_db" -q -v ON_ERROR_STOP=1 \
+    < services/dsh/migrations/0010_inventory_identity_integrity.sql > "$tmp/upgrade-admission-denial.log" 2>&1; then
+    echo 'inconsistent historical admission was accepted' >&2
+    return 1
+  fi
+  grep -F 'inventory identity history differs from recorded admission' "$tmp/upgrade-admission-denial.log"
+  [[ "$(d exec "$name" psql -X -U postgres -d "$bad_db" -Atqc \
+    "SELECT count(*) FROM dsh.inventory_operation")" == '3' ]]
+  # Model a complete historical admission alongside the unrecorded legacy item.
+  d exec -i "$name" psql -X -U postgres -d "$db" -q -v ON_ERROR_STOP=1 <<'SQL'
+BEGIN;
+INSERT INTO dsh.inventory_item(store_id,id,canonical_unit,increment,quantity_limit)
+VALUES('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','mg',5,1000);
+INSERT INTO dsh.inventory_unit(store_id,item_id,canonical_unit,unit,numerator,denominator)
+VALUES('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','mg','g',1000,1);
+INSERT INTO dsh.inventory_operation(store_id,id,actor_person_id,kind,intent,outcome)
+VALUES('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000012','00000000-0000-0000-0000-000000000002',
+'create_item','{"ItemID":"00000000-0000-0000-0000-000000000011","CanonicalUnit":"mg","Increment":5,"Limit":1000,"Units":{"g":{"Numerator":1000,"Denominator":1}}}','committed');
+COMMIT;
+SQL
+  d exec "$name" pg_dump -U postgres -d "$db" --schema=dsh --data-only --inserts \
+    --restrict-key=SambthwaniTestRestore > "$tmp/upgrade-before.sql"
+  d exec -i "$name" psql -X -U postgres -d "$db" -q -v ON_ERROR_STOP=1 \
+    < services/dsh/migrations/0010_inventory_identity_integrity.sql
+  d exec "$name" pg_dump -U postgres -d "$db" --schema=dsh --data-only --inserts \
+    --restrict-key=SambthwaniTestRestore > "$tmp/upgrade-after.sql"
+  diff -u "$tmp/upgrade-before.sql" "$tmp/upgrade-after.sql"
+  echo 'dsh: identity upgrade preserved legacy and attributed identities and refused inconsistent admission'
 }
 
 start_db "$source_db"
@@ -193,9 +229,8 @@ if [[ "$service" == dsh ]]; then
 GRANT USAGE ON SCHEMA dsh TO dsh_runtime;
 GRANT SELECT ON ALL TABLES IN SCHEMA dsh TO dsh_runtime;
 GRANT INSERT ON dsh.store,dsh.product,dsh.variant,dsh.offer,dsh.catalogue_operation,dsh.offer_price,
-    dsh.inventory_item,dsh.inventory_unit,dsh.stock_location,dsh.inventory_operation,
+    dsh.inventory_operation,
     dsh.stock_effect,dsh.stock_transfer,dsh.stock_transfer_arrival TO dsh_runtime;
-GRANT INSERT(store_id,id,item_id,location_id) ON dsh.stock TO dsh_runtime;
 GRANT UPDATE(id) ON dsh.store,dsh.inventory_item TO dsh_runtime;
 GRANT UPDATE(id) ON dsh.stock TO dsh_runtime;
 GRANT UPDATE(line_id) ON dsh.reservation TO dsh_runtime;

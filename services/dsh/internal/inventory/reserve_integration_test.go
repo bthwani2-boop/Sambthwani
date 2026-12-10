@@ -78,17 +78,16 @@ func TestPostgresReserve(t *testing.T) {
 	item, location := fixtureID(5), fixtureID(6)
 	a, b, c, foreign := fixtureID(10), fixtureID(11), fixtureID(12), fixtureID(20)
 	exec(admin, "INSERT INTO dsh.store(id,owner_person_id,relation) VALUES($1,$2,'DIRECT'),($3,$4,'MARKETPLACE')", store, actor, storeB, actorB)
-	for _, s := range []string{store, storeB} {
-		exec(admin, "INSERT INTO dsh.inventory_item(store_id,id,canonical_unit,increment,quantity_limit) VALUES($1,$2,'mg',1,10000000)", s, item)
-		exec(admin, "INSERT INTO dsh.inventory_unit(store_id,item_id,canonical_unit,unit,numerator,denominator) VALUES($1,$2,'mg','g',1000,1)", s, item)
-		exec(admin, "INSERT INTO dsh.stock_location VALUES($1,$2)", s, location)
+	for _, s := range []struct{ id, owner string }{{store, actor}, {storeB, actorB}} {
+		fixtureAdmission(t, ctx, run, operationRef{s.id, fixtureID(10000), s.owner}, itemIntent{ItemID: item, CanonicalUnit: "mg", Increment: 1, Limit: 10000000, Units: map[string]Scale{"g": {1000, 1}}})
+		fixtureAdmission(t, ctx, run, operationRef{s.id, fixtureID(10001), s.owner}, locationIntent{location})
 	}
 	for i, id := range []string{a, b, c} {
 		loc := fixtureID(30 + i)
-		exec(admin, "INSERT INTO dsh.stock_location VALUES($1,$2)", store, loc)
-		exec(admin, "INSERT INTO dsh.stock(store_id,id,item_id,location_id) VALUES($1,$2,$3,$4)", store, id, item, loc)
+		fixtureAdmission(t, ctx, run, operationRef{store, fixtureID(10002 + 2*i), actor}, locationIntent{loc})
+		fixtureAdmission(t, ctx, run, operationRef{store, fixtureID(10003 + 2*i), actor}, openStockIntent{id, item, loc})
 	}
-	exec(admin, "INSERT INTO dsh.stock(store_id,id,item_id,location_id) VALUES($1,$2,$3,$4)", storeB, foreign, item, location)
+	fixtureAdmission(t, ctx, run, operationRef{storeB, fixtureID(10002), actorB}, openStockIntent{foreign, item, location})
 	// Synthetic Store identities, but all physical quantities enter through
 	// the same attributed receipt writer used by other fixtures.
 	adjust := func(n int, s, owner, stock, kind string, units int64) {
@@ -111,9 +110,15 @@ func TestPostgresReserve(t *testing.T) {
 	sqlDenied(run, "42501", "UPDATE dsh.stock SET on_hand=2000 WHERE store_id=$1 AND id=$2", store, a)
 	sqlDenied(admin, "42501", "UPDATE dsh.stock SET on_hand=2000 WHERE store_id=$1 AND id=$2", store, a)
 	sqlDenied(run, "23514", "UPDATE dsh.stock SET id=$3 WHERE store_id=$1 AND id=$2", store, a, fixtureID(94))
-	sqlDenied(admin, "23514", "INSERT INTO dsh.inventory_unit(store_id,item_id,canonical_unit,unit,numerator,denominator) VALUES($1,$2,'mg','bad',1,0)", store, item)
-	sqlDenied(admin, "23503", "INSERT INTO dsh.stock(store_id,id,item_id,location_id) VALUES($1,$2,$3,$4)", storeB, fixtureID(21), item, fixtureID(30))
-	sqlDenied(admin, "23505", "INSERT INTO dsh.stock(store_id,id,item_id,location_id) VALUES($1,$2,$3,$4)", store, fixtureID(22), item, fixtureID(30))
+	const admissionSQL = "INSERT INTO dsh.inventory_operation(store_id,id,actor_person_id,kind,intent,outcome) VALUES($1,$2,$3,$4,$5::jsonb,'committed')"
+	sqlDenied(run, "23514", admissionSQL, store, fixtureID(10010), actor, "create_item", fmt.Sprintf("{\"ItemID\":%q,\"CanonicalUnit\":\"mg\",\"Increment\":1,\"Limit\":100,\"Units\":{\"bad\":{\"Numerator\":1,\"Denominator\":0}}}", fixtureID(10011)))
+	sqlDenied(run, "23503", admissionSQL, storeB, fixtureID(10010), actorB, "open_stock", fmt.Sprintf("{\"StockID\":%q,\"ItemID\":%q,\"LocationID\":%q}", fixtureID(21), item, fixtureID(30)))
+	sqlDenied(run, "23505", admissionSQL, store, fixtureID(10012), actor, "open_stock", fmt.Sprintf("{\"StockID\":%q,\"ItemID\":%q,\"LocationID\":%q}", fixtureID(22), item, fixtureID(30)))
+	sqlDenied(admin, "42501", "INSERT INTO dsh.inventory_unit(store_id,item_id,canonical_unit,unit,numerator,denominator) VALUES($1,$2,'mg','kg',1000000,1)", store, item)
+	sqlDenied(admin, "55000", "UPDATE dsh.inventory_unit SET numerator=2 WHERE store_id=$1", store)
+	sqlDenied(admin, "55000", "DELETE FROM dsh.inventory_unit WHERE store_id=$1", store)
+	sqlDenied(admin, "42501", "INSERT INTO dsh.stock(store_id,id,item_id,location_id) VALUES($1,$2,$3,$4)", store, fixtureID(22), item, location)
+	sqlDenied(admin, "55000", "UPDATE dsh.inventory_item SET increment=2 WHERE store_id=$1 AND id=$2", store, item)
 	sqlDenied(run, "42501", "DELETE FROM dsh.inventory_operation")
 	sqlDenied(run, "42501", "UPDATE dsh.inventory_unit SET numerator=2")
 	t.Log("native schema, foreign-key isolation, uniqueness and restricted writer checks passed")

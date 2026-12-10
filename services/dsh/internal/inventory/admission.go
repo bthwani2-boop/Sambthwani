@@ -59,7 +59,7 @@ func admissionConflict() reservationResult { return reject("identity_conflict") 
 // The exclusive Store lock serializes identity creation with the existing
 // catalogue, stock and local ownership writers. No independent stock engine.
 func admitIdentity(ctx context.Context, conn *pgx.Conn, r operationRef, kind string, intent any,
-	decide func(pgx.Tx) (reservationResult, error), write func(pgx.Tx) error) (reservationResult, error) {
+	decide func(pgx.Tx) (reservationResult, error)) (reservationResult, error) {
 	if !store.ValidID(r.operationID) {
 		return reservationResult{}, ErrDemand
 	}
@@ -81,11 +81,6 @@ func admitIdentity(ctx context.Context, conn *pgx.Conn, r operationRef, kind str
 	}
 	if err = recordOutcome(ctx, tx, r, kind, payload, result, nil, nil); err != nil {
 		return reservationResult{}, err
-	}
-	if result.Outcome == "committed" {
-		if err = write(tx); err != nil {
-			return reservationResult{}, err
-		}
 	}
 	return commitOperation(ctx, tx, result)
 }
@@ -112,18 +107,6 @@ func createItem(ctx context.Context, conn *pgx.Conn, r operationRef, i itemInten
 			return admissionConflict(), nil
 		}
 		return reservationResult{Outcome: "committed"}, nil
-	}, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, "INSERT INTO dsh.inventory_item(store_id,id,canonical_unit,increment,quantity_limit) VALUES($1,$2,$3,$4,$5)", r.storeID, i.ItemID, i.CanonicalUnit, i.Increment, i.Limit)
-		if err != nil {
-			return err
-		}
-		for name, scale := range i.Units {
-			_, err = tx.Exec(ctx, "INSERT INTO dsh.inventory_unit(store_id,item_id,canonical_unit,unit,numerator,denominator) VALUES($1,$2,$3,$4,$5,$6)", r.storeID, i.ItemID, i.CanonicalUnit, name, scale.Numerator, scale.Denominator)
-			if err != nil {
-				return err
-			}
-		}
-		return nil
 	})
 }
 
@@ -142,9 +125,6 @@ func createLocation(ctx context.Context, conn *pgx.Conn, r operationRef, i locat
 			return admissionConflict(), nil
 		}
 		return reservationResult{Outcome: "committed"}, nil
-	}, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, "INSERT INTO dsh.stock_location(store_id,id) VALUES($1,$2)", r.storeID, i.LocationID)
-		return err
 	})
 }
 
@@ -172,8 +152,5 @@ func openStock(ctx context.Context, conn *pgx.Conn, r operationRef, i openStockI
 			return admissionConflict(), nil
 		}
 		return reservationResult{Outcome: "committed"}, nil
-	}, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, "INSERT INTO dsh.stock(store_id,id,item_id,location_id) VALUES($1,$2,$3,$4)", r.storeID, i.StockID, i.ItemID, i.LocationID)
-		return err
 	})
 }

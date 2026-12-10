@@ -76,7 +76,7 @@ func exerciseCatalogueCommands(t *testing.T, ctx context.Context, admin, run, ot
 	offer := catalogue.OfferIntent{OfferID: fixtureID(431), VariantID: v, SKU: "A", StockMode: "finite", ItemID: item}
 	r, e = catalogue.CreateOffer(ctx, run, a, actor, fixtureID(440), offer)
 	want(r, e, "rejected", "reference_unavailable")
-	exec("INSERT INTO dsh.inventory_item(store_id,id,canonical_unit,increment,quantity_limit) VALUES($1,$2,'mg',1,1000)", a, item)
+	fixtureAdmission(t, ctx, run, operationRef{a, fixtureID(10000), actor}, itemIntent{ItemID: item, CanonicalUnit: "mg", Increment: 1, Limit: 1000})
 	r, e = catalogue.CreateOffer(ctx, other, a, actor, fixtureID(440), offer)
 	want(r, e, "rejected", "reference_unavailable")
 	r, e = catalogue.CreateOffer(ctx, run, a, actor, fixtureID(441), offer)

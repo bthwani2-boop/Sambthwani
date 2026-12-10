@@ -30,13 +30,7 @@ func exercisePrices(t *testing.T, ctx context.Context, admin, run, other *pgx.Co
 	p, v := fixtureID(505), fixtureID(506)
 	r, e := catalogue.CreatePrivateProduct(ctx, run, s, actor, fixtureID(507), catalogue.ProductIntent{ProductID: p, Name: "Measured", VariantID: v, VariantName: "Regular"})
 	want(r, e, "committed", "")
-	exec := func(sql string, args ...any) {
-		t.Helper()
-		if _, e := admin.Exec(ctx, sql, args...); e != nil {
-			t.Fatal(e)
-		}
-	}
-	exec("INSERT INTO dsh.inventory_item(store_id,id,canonical_unit,increment,quantity_limit) VALUES($1,$2,'mg',5,1000000)", s, item)
+	fixtureAdmission(t, ctx, run, operationRef{s, fixtureID(10000), actor}, itemIntent{ItemID: item, CanonicalUnit: "mg", Increment: 5, Limit: 1000000})
 	r, e = catalogue.CreateOffer(ctx, run, s, actor, fixtureID(508), catalogue.OfferIntent{OfferID: offer, VariantID: v, SKU: "MEASURE", StockMode: "finite", ItemID: item})
 	want(r, e, "committed", "")
 	count := func(sql string, n int, args ...any) {

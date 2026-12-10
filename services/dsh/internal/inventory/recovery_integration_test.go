@@ -73,5 +73,16 @@ func TestRecoveredOutcomes(t *testing.T) {
 	if !errors.As(e, &pe) || pe.Code != "42501" {
 		t.Fatalf("restored writer bypassed projection: %v", e)
 	}
-	t.Log("restored outcomes, balances, price, restricted history, exact retry and new attributed movement passed")
+	for range 2 {
+		fixtureAdmission(t, ctx, run, operationRef{fixtureID(700), fixtureID(900), fixtureID(701)}, itemIntent{ItemID: fixtureID(901), CanonicalUnit: "mg", Increment: 5, Limit: 1000, Units: map[string]Scale{"g": {1000, 1}}})
+		fixtureAdmission(t, ctx, run, operationRef{fixtureID(700), fixtureID(902), fixtureID(701)}, locationIntent{fixtureID(903)})
+		fixtureAdmission(t, ctx, run, operationRef{fixtureID(700), fixtureID(904), fixtureID(701)}, openStockIntent{fixtureID(905), fixtureID(901), fixtureID(903)})
+	}
+	if e = run.QueryRow(ctx, "SELECT count(*) FROM dsh.stock WHERE store_id=$1 AND id=$2 AND on_hand=0 AND reserved=0 AND revision=1", fixtureID(700), fixtureID(905)).Scan(&n); e != nil || n != 1 {
+		t.Fatalf("restored admission projection %d %v", n, e)
+	}
+	if e = run.QueryRow(ctx, "SELECT count(*) FROM dsh.inventory_unit WHERE store_id=$1 AND item_id=$2 AND unit='g' AND numerator=1000 AND denominator=1", fixtureID(700), fixtureID(901)).Scan(&n); e != nil || n != 1 {
+		t.Fatalf("restored measure projection %d %v", n, e)
+	}
+	t.Log("restored outcomes, balances, price, restricted history, exact retry, new movement and identity admission passed")
 }
