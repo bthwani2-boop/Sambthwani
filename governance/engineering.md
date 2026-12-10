@@ -18,7 +18,11 @@ Record actual command/check evidence, candidate SHA, environment and relevant li
 
 ## Delivery
 
-Use GitHub Flow with one protected integration trunk (`main`) and short-lived task branches from the current remote trunk. Create no permanent integration branch or custom merge coordinator. Commit coherent verified owned changes locally, push the task branch fast-forward and submit a pull request. Check owned paths, diff, index, secrets, outgoing commits, HEAD, remote, upstream, protection and applicable checks. Never force push, reset, rebase or stash shared work.
+Use GitHub Flow with one protected integration trunk (`main`) and one short-lived task branch from the current remote trunk per coherent engineering increment, not per individual edit. Include all related changes and verified commits in that branch. Submit one pull request per increment and address its findings within the same branch and pull request. Merge only after satisfying all applicable mandatory acceptance criteria.
+
+Execute independent authorized scopes in parallel where beneficial, preserving ownership, dependency boundaries and a single writer for conflicting resources. Do not delay a completed increment for unrelated work or create unnecessary branches, pull requests, repeated checks, administrative coordination, permanent integration branches or custom merge coordinators.
+
+Commit coherent verified owned changes locally and push task branches fast-forward. Check owned paths, diff, index, secrets, outgoing commits, HEAD, remote, upstream, protection and applicable checks. Never force push, reset, rebase or stash shared work.
 
 Use GitHub's native branch rules and squash merge with linear trunk history. Require fresh native documentation, build, security and integration checks before merge; require resolution of review threads. Review independence is mandatory where the affected scope requires it; no routine human approval is required otherwise. SonarQube Cloud may supply an enforced quality gate after its applicable free-plan rights, actual analysis, coverage and gate behavior are verified. CodeRabbit is advisory review evidence, not an approval authority; verify its findings and fix established defects at their owner. Do not duplicate the native checks, introduce a second gate engine, or claim an unavailable integration is enforced.
 
