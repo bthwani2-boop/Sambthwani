@@ -1,6 +1,6 @@
 # Sambthwani
 
-Independent multi-service platform. Identity, WLT (finance), and DSH (commerce and fulfillment) are initial product domains; further domains may be added when justified.
+Independent product platform. Identity, WLT (finance), and DSH (commerce and fulfillment) are initial product domains; further domains may be added when justified.
 
 - [Agent entry point](AGENTS.md)
 - [Governance and ownership](governance/README.md)
