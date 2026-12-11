@@ -47,13 +47,7 @@ func Resolve(ctx context.Context, conn *pgx.Conn, ref Reference) (Admission, err
 		return Admission{}, ErrInput
 	}
 	result := Admission{Reference: ref}
-	err := conn.QueryRow(ctx, `SELECT c.atomic_scale,p.max_minor,
-		p.proposal_id IS NOT NULL AND p.admitted AND NOT EXISTS (
-			SELECT 1 FROM wlt.currency_policy newer
-			WHERE newer.currency_id=p.currency_id AND newer.version>p.version
-		)
-		FROM wlt.currency c JOIN wlt.currency_policy p ON p.currency_id=c.id
-		WHERE c.id=$1 AND c.code=$2 AND p.version=$3`, ref.PolicyID, ref.Code, ref.Version).
+	err := conn.QueryRow(ctx, "SELECT atomic_scale,max_minor,admitted FROM wlt.resolve_currency($1,$2,$3)", ref.PolicyID, ref.Code, ref.Version).
 		Scan(&result.Scale, &result.MaxMinor, &result.Admitted)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Admission{}, ErrUnavailable

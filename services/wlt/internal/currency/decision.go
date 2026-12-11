@@ -4,10 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -34,15 +32,12 @@ type Review struct {
 	Evidence       string
 }
 
-func evidenceValid(s string) bool {
-	return len(s) > 0 && len(s) <= 256 && utf8.ValidString(s) && strings.TrimSpace(s) == s && strings.IndexFunc(s, unicode.IsControl) < 0
-}
-
 func rollback(tx pgx.Tx) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = tx.Rollback(ctx)
 }
+
 func commit(ctx context.Context, tx pgx.Tx) error {
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("%w: %w", ErrOutcomeUnknown, err)
@@ -50,172 +45,170 @@ func commit(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-func lockCurrency(ctx context.Context, tx pgx.Tx, id string) error {
-	var got string
-	err := tx.QueryRow(ctx, "SELECT id::text FROM wlt.currency WHERE id=$1 FOR NO KEY UPDATE", id).Scan(&got)
+func decisionResult(outcome string) error {
+	switch outcome {
+	case "committed", "replayed":
+		return nil
+	case "invalid":
+		return ErrInput
+	case "unavailable":
+		return ErrUnavailable
+	case "conflict":
+		return ErrConflict
+	case "authority":
+		return ErrAuthority
+	case "stale":
+		return ErrStale
+	case "review":
+		return ErrReview
+	default:
+		return fmt.Errorf("unexpected native currency decision outcome %q", outcome)
+	}
+}
+
+// Native commands own validation, serialization, admission and replay.
+// Keep an explicit transaction: statement errors are not business outcomes,
+// and a failed commit is not evidence of rejection.
+func executeDecision(ctx context.Context, conn *pgx.Conn, run func(pgx.Tx) (string, error)) error {
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer rollback(tx)
+	outcome, err := run(tx)
+	if err != nil {
+		return err
+	}
+	if err = decisionResult(outcome); err != nil {
+		return err
+	}
+	if outcome == "committed" {
+		return commit(ctx, tx)
+	}
+	return nil
+}
+
+// Text encoding is an input transport constraint; the native owner validates
+// evidence contents, bounds and all business terms.
+func textEncodable(s string) bool {
+	return utf8.ValidString(s) && !strings.ContainsRune(s, 0)
+}
+
+// Propose, ReviewProposal and Activate are internal owner operations.
+// The caller must verify current distinct privileges with Identity before
+// invoking them. No production entry point or currency provisioning is
+// admitted. Actor arguments do not themselves grant authority.
+func Propose(ctx context.Context, conn *pgx.Conn, actor string, p Proposal) error {
+	if !idPattern.MatchString(actor) || !idPattern.MatchString(p.ID) || !idPattern.MatchString(p.CurrencyID) || !textEncodable(p.DecisionReference) {
+		return ErrInput
+	}
+	return executeDecision(ctx, conn, func(tx pgx.Tx) (string, error) {
+		var outcome string
+		err := tx.QueryRow(ctx, "SELECT wlt.propose_currency($1,$2,$3,$4,$5,$6,$7)",
+			actor, p.ID, p.CurrencyID, p.ExpectedVersion, p.MaxMinor, p.Admitted, p.DecisionReference).Scan(&outcome)
+		return outcome, err
+	})
+}
+
+func ReviewProposal(ctx context.Context, conn *pgx.Conn, actor string, r Review) error {
+	if !idPattern.MatchString(actor) || !idPattern.MatchString(r.ID) || !idPattern.MatchString(r.ProposalID) || !textEncodable(r.Evidence) {
+		return ErrInput
+	}
+	return executeDecision(ctx, conn, func(tx pgx.Tx) (string, error) {
+		var outcome string
+		err := tx.QueryRow(ctx, "SELECT wlt.review_currency($1,$2,$3,$4,$5)",
+			actor, r.ID, r.ProposalID, r.Approved, r.Evidence).Scan(&outcome)
+		return outcome, err
+	})
+}
+
+// Activate uses the immutable proposal identity as the activation identity.
+// Read the exact original result in the same transaction after admission.
+func Activate(ctx context.Context, conn *pgx.Conn, actor, proposalID string) (Reference, error) {
+	if !idPattern.MatchString(actor) || !idPattern.MatchString(proposalID) {
+		return Reference{}, ErrInput
+	}
+	var ref Reference
+	err := executeDecision(ctx, conn, func(tx pgx.Tx) (string, error) {
+		var outcome string
+		if err := tx.QueryRow(ctx, "SELECT wlt.activate_currency($1,$2)", actor, proposalID).Scan(&outcome); err != nil {
+			return "", err
+		}
+		if outcome == "committed" || outcome == "replayed" {
+			var err error
+			ref, err = readActivation(ctx, tx, actor, proposalID)
+			if errors.Is(err, ErrUnavailable) {
+				return "", errors.New("native activation missing original result")
+			}
+			if err != nil {
+				return "", err
+			}
+		}
+		return outcome, nil
+	})
+	if err != nil {
+		return Reference{}, err
+	}
+	return ref, nil
+}
+
+func readbackError(err error) error {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrUnavailable
 	}
 	return err
 }
-func latest(ctx context.Context, tx pgx.Tx, id string) (int64, error) {
-	var version int64
-	err := tx.QueryRow(ctx, "SELECT coalesce(max(version),0) FROM wlt.currency_policy WHERE currency_id=$1", id).Scan(&version)
-	return version, err
+
+// ReadProposal and ReadReview recover the original admitted records without
+// writing or re-evaluating their business decision. The caller must separately
+// verify current permission to disclose; missing and other-actor records are
+// indistinguishable. These methods are not a substitute for Identity.
+func ReadProposal(ctx context.Context, conn *pgx.Conn, actor, id string) (Proposal, error) {
+	if !idPattern.MatchString(actor) || !idPattern.MatchString(id) {
+		return Proposal{}, ErrInput
+	}
+	var p Proposal
+	err := conn.QueryRow(ctx, "SELECT id::text,currency_id::text,expected_version,max_minor,admitted,decision_reference FROM wlt.read_currency_proposal($1,$2)",
+		actor, id).Scan(&p.ID, &p.CurrencyID, &p.ExpectedVersion, &p.MaxMinor, &p.Admitted, &p.DecisionReference)
+	if err != nil {
+		return Proposal{}, readbackError(err)
+	}
+	return p, nil
 }
 
-// Propose, ReviewProposal and Activate are internal owner operations.
-// The caller must verify the distinct current propose/review/activate
-// privileges with Identity before invoking them. No such entry point,
-// privilege verifier or real currency provisioning is admitted yet.
-// These functions do not grant authority to their actor argument.
-func Propose(ctx context.Context, conn *pgx.Conn, actor string, p Proposal) error {
-	if !idPattern.MatchString(actor) || !idPattern.MatchString(p.ID) || !idPattern.MatchString(p.CurrencyID) ||
-		p.ExpectedVersion < 0 || p.ExpectedVersion == math.MaxInt64 || p.MaxMinor <= 0 || !evidenceValid(p.DecisionReference) {
-		return ErrInput
+func ReadReview(ctx context.Context, conn *pgx.Conn, actor, id string) (Review, error) {
+	if !idPattern.MatchString(actor) || !idPattern.MatchString(id) {
+		return Review{}, ErrInput
 	}
-	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	var r Review
+	err := conn.QueryRow(ctx, "SELECT id::text,proposal_id::text,approved,evidence FROM wlt.read_currency_review($1,$2)",
+		actor, id).Scan(&r.ID, &r.ProposalID, &r.Approved, &r.Evidence)
 	if err != nil {
-		return err
+		return Review{}, readbackError(err)
 	}
-	defer rollback(tx)
-	if err = lockCurrency(ctx, tx, p.CurrencyID); err != nil {
-		return err
-	}
-	var same bool
-	check := func() error {
-		e := tx.QueryRow(ctx, `SELECT currency_id=$2 AND version=$3 AND max_minor=$4 AND admitted=$5 AND decision_reference=$6 AND proposed_by=$7
-		FROM wlt.currency_proposal WHERE id=$1`, p.ID, p.CurrencyID, p.ExpectedVersion+1, p.MaxMinor, p.Admitted, p.DecisionReference, actor).Scan(&same)
-		if e == nil && !same {
-			return ErrConflict
-		}
-		return e
-	}
-	err = check()
-	if err == nil {
-		return nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return err
-	}
-	v, err := latest(ctx, tx, p.CurrencyID)
-	if err != nil {
-		return err
-	}
-	if v != p.ExpectedVersion {
-		return ErrStale
-	}
-	tag, err := tx.Exec(ctx, `INSERT INTO wlt.currency_proposal(id,currency_id,version,max_minor,admitted,decision_reference,proposed_by)
-	VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`, p.ID, p.CurrencyID, p.ExpectedVersion+1, p.MaxMinor, p.Admitted, p.DecisionReference, actor)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return check()
-	}
-	return commit(ctx, tx)
+	return r, nil
 }
 
-func ReviewProposal(ctx context.Context, conn *pgx.Conn, actor string, r Review) error {
-	if !idPattern.MatchString(actor) || !idPattern.MatchString(r.ID) || !idPattern.MatchString(r.ProposalID) || !evidenceValid(r.Evidence) {
-		return ErrInput
-	}
-	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return err
-	}
-	defer rollback(tx)
-	var currency, proposer string
-	err = tx.QueryRow(ctx, "SELECT currency_id::text,proposed_by::text FROM wlt.currency_proposal WHERE id=$1", r.ProposalID).Scan(&currency, &proposer)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrUnavailable
-	}
-	if err != nil {
-		return err
-	}
-	if proposer == actor {
-		return ErrAuthority
-	}
-	if err = lockCurrency(ctx, tx, currency); err != nil {
-		return err
-	}
-	tag, err := tx.Exec(ctx, `INSERT INTO wlt.currency_review(proposal_id,id,proposed_by,reviewed_by,approved,evidence)
-	VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`, r.ProposalID, r.ID, proposer, actor, r.Approved, r.Evidence)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		var same bool
-		err = tx.QueryRow(ctx, "SELECT id=$2 AND reviewed_by=$3 AND approved=$4 AND evidence=$5 FROM wlt.currency_review WHERE proposal_id=$1", r.ProposalID, r.ID, actor, r.Approved, r.Evidence).Scan(&same)
-		if errors.Is(err, pgx.ErrNoRows) || (err == nil && !same) {
-			return ErrConflict
-		}
-		return err
-	}
-	return commit(ctx, tx)
+type queryer interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-// Activate uses the immutable proposal identity as the activation identity.
-// The proposer cannot activate it. Review is not activation. The original
-// activation is replayed only to the same actor after current verification.
-func Activate(ctx context.Context, conn *pgx.Conn, actor, proposalID string) (Reference, error) {
+func readActivation(ctx context.Context, conn queryer, actor, proposalID string) (Reference, error) {
+	var ref Reference
+	err := conn.QueryRow(ctx, "SELECT code,currency_id::text,version FROM wlt.read_currency_activation($1,$2)",
+		actor, proposalID).Scan(&ref.Code, &ref.PolicyID, &ref.Version)
+	if err != nil {
+		return Reference{}, readbackError(err)
+	}
+	return ref, nil
+}
+
+// ReadActivation reconciles the original effect without activating a
+// proposal. A historical activation remains readable to its authorized
+// original actor even after a successor policy changes applicability.
+func ReadActivation(ctx context.Context, conn *pgx.Conn, actor, proposalID string) (Reference, error) {
 	if !idPattern.MatchString(actor) || !idPattern.MatchString(proposalID) {
 		return Reference{}, ErrInput
 	}
-	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return Reference{}, err
-	}
-	defer rollback(tx)
-	var ref Reference
-	var proposer string
-	err = tx.QueryRow(ctx, `SELECT c.code,p.currency_id::text,p.version,p.proposed_by::text
-	FROM wlt.currency_proposal p JOIN wlt.currency c ON c.id=p.currency_id WHERE p.id=$1`, proposalID).Scan(&ref.Code, &ref.PolicyID, &ref.Version, &proposer)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Reference{}, ErrUnavailable
-	}
-	if err != nil {
-		return Reference{}, err
-	}
-	if actor == proposer {
-		return Reference{}, ErrAuthority
-	}
-	if err = lockCurrency(ctx, tx, ref.PolicyID); err != nil {
-		return Reference{}, err
-	}
-	var original string
-	err = tx.QueryRow(ctx, "SELECT recorded_by::text FROM wlt.currency_policy WHERE proposal_id=$1", proposalID).Scan(&original)
-	if err == nil {
-		if original != actor {
-			return Reference{}, ErrConflict
-		}
-		return ref, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return Reference{}, err
-	}
-	var approved bool
-	err = tx.QueryRow(ctx, "SELECT approved FROM wlt.currency_review WHERE proposal_id=$1", proposalID).Scan(&approved)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !approved) {
-		return Reference{}, ErrReview
-	}
-	if err != nil {
-		return Reference{}, err
-	}
-	v, err := latest(ctx, tx, ref.PolicyID)
-	if err != nil {
-		return Reference{}, err
-	}
-	if v != ref.Version-1 {
-		return Reference{}, ErrStale
-	}
-	_, err = tx.Exec(ctx, `INSERT INTO wlt.currency_policy(currency_id,version,max_minor,admitted,decision_reference,recorded_by,proposal_id,proposed_by)
-	SELECT currency_id,version,max_minor,admitted,decision_reference,$2,id,proposed_by FROM wlt.currency_proposal WHERE id=$1`, proposalID, actor)
-	if err != nil {
-		return Reference{}, err
-	}
-	if err = commit(ctx, tx); err != nil {
-		return Reference{}, err
-	}
-	return ref, nil
+	return readActivation(ctx, conn, actor, proposalID)
 }
