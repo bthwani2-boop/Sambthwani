@@ -35,6 +35,7 @@ func TestRecoveredCurrencyDecisions(t *testing.T) {
 		return c
 	}
 	admin, reader, activator := connect("WLT_TEST_ADMIN_DSN"), connect("WLT_TEST_DSN"), connect("WLT_TEST_ACTIVATE_DSN")
+	proposer, reviewer := connect("WLT_TEST_PROPOSE_DSN"), connect("WLT_TEST_REVIEW_DSN")
 	const oldID = "00000000-0000-0000-0000-000000000001"
 	const newID = "00000000-0000-0000-0000-000000000020"
 	for _, want := range []Admission{
@@ -50,6 +51,22 @@ func TestRecoveredCurrencyDecisions(t *testing.T) {
 	ref, err := Activate(ctx, activator, "00000000-0000-0000-0000-000000000004", "00000000-0000-0000-0000-000000000021")
 	if err != nil || ref != (Reference{Code: "TXX", PolicyID: newID, Version: 1}) {
 		t.Fatalf("restored activation replay %#v %v", ref, err)
+	}
+	recoveredProposal, err := ReadProposal(ctx, proposer, "00000000-0000-0000-0000-000000000002", "00000000-0000-0000-0000-000000000021")
+	if err != nil || recoveredProposal != (Proposal{ID: "00000000-0000-0000-0000-000000000021", CurrencyID: newID, ExpectedVersion: 0, MaxMinor: 777, Admitted: true, DecisionReference: "synthetic-first"}) {
+		t.Fatalf("restored proposal %#v %v", recoveredProposal, err)
+	}
+	recoveredReview, err := ReadReview(ctx, reviewer, "00000000-0000-0000-0000-000000000003", "00000000-0000-0000-0000-000000000022")
+	if err != nil || recoveredReview != (Review{ID: "00000000-0000-0000-0000-000000000022", ProposalID: recoveredProposal.ID, Approved: true, Evidence: "first-review"}) {
+		t.Fatalf("restored review %#v %v", recoveredReview, err)
+	}
+	readRef, err := ReadActivation(ctx, activator, "00000000-0000-0000-0000-000000000004", recoveredProposal.ID)
+	if err != nil || readRef != ref {
+		t.Fatalf("restored readback %#v %v", readRef, err)
+	}
+	hidden, err := ReadActivation(ctx, activator, "00000000-0000-0000-0000-000000000003", recoveredProposal.ID)
+	if !errors.Is(err, ErrUnavailable) || hidden != (Reference{}) {
+		t.Fatalf("restored unauthorized readback %#v %v", hidden, err)
 	}
 	var count int
 	if err = admin.QueryRow(ctx, "SELECT count(*) FROM wlt.currency_policy WHERE currency_id=$1", newID).Scan(&count); err != nil || count != 1 {
